@@ -37,7 +37,7 @@ fn address(pk: &str) -> Option<String> {
     if b.len() != 32 { return None; }
     bech32::encode("bsn", Sha256::digest(&b)[..20].to_vec().to_base32(), Variant::Bech32).ok()
 }
-fn valid(a: &str) -> bool { matches!(bech32::decode(a), Ok((h, d, _)) if h == "bsn" && d.len() == 32) }
+fn valid(a: &str) -> bool { a == a.to_ascii_lowercase() && matches!(bech32::decode(a), Ok((h, d, _)) if h == "bsn" && d.len() == 32) }
 
 impl Chain {
     fn get(&self, a: &str, t: &str) -> u64 { *self.bal.get(a).and_then(|m| m.get(t)).unwrap_or(&0) }
@@ -69,6 +69,7 @@ impl Chain {
         match tx.kind.as_str() {
             "send" => {
                 if !valid(&tx.to) { return Err("invalid bsn1 address"); }
+                if tx.to == from { return Err("you cannot send to your own address"); }
                 if tx.token != "BSN" && !self.tokens.contains_key(&tx.token) { return Err("unknown coin"); }
                 let need = if tx.token == "BSN" { tx.amount + SEND_FEE } else { tx.amount };
                 if self.get(&from, &tx.token) < need || self.get(&from, "BSN") < SEND_FEE { return Err("not enough balance (fee is 1 BSN)"); }
