@@ -1,6 +1,9 @@
 @import "tailwindcss";
-@theme { --color-bison: #172EFF; --color-deep: #101B9B; --color-ink: #151515; }
-body { @apply bg-zinc-100 text-ink font-mono text-sm; }
-input, select { @apply w-full rounded-lg border border-zinc-300 bg-white p-3 mb-3; }
-.btn { @apply rounded-lg bg-bison px-4 py-3 text-white hover:bg-deep focus-visible:outline-3 focus-visible:outline-deep; }
-.row { @apply my-2 rounded-xl border border-zinc-200 p-3 break-all; }
+@theme inline { --color-bison: #172EFF; --color-deep: #101B9B; --color-ink: #151515; --font-sans: var(--font-body); }
+@theme inline { --font-display: var(--font-space); }
+body { @apply bg-white text-ink font-sans; }
+input, select { @apply w-full border border-zinc-300 bg-white p-3 mb-3; }
+.btn { @apply bg-bison px-4 py-3 font-semibold text-white hover:bg-deep disabled:opacity-50; }
+.soft { @apply bg-zinc-200 px-4 py-3 font-semibold hover:bg-zinc-300; }
+.box { @apply border border-zinc-300; }
+button:focus-visible { @apply outline-2 outline-offset-2 outline-deep; }
