@@ -34,15 +34,35 @@ const NAV = [["Overview", LayoutGrid], ["Send", Send], ["Receive", Download], ["
 const short = a => a.length > 16 ? `${a.slice(0, 8)}…${a.slice(-4)}` : a;
 const num = n => Number(n).toLocaleString("en-US");
 
-function Row({ icon, title, sub, right, note, green }) {
-  return <div className="flex items-center gap-3 border-b border-zinc-200 p-4 last:border-0">
+function Row({ icon, title, sub, right, note, green, onClick }) {
+  return <div onClick={onClick} onKeyDown={e => e.key === "Enter" && onClick?.()} role={onClick ? "button" : undefined} tabIndex={onClick ? 0 : undefined} className="cursor-pointer flex items-center gap-3 border-b border-zinc-200 p-4 last:border-0">
     <div className="grid size-11 shrink-0 place-items-center bg-zinc-100 font-display font-bold">{icon}</div>
     <div className="min-w-0 flex-1"><p className="font-semibold">{title}</p><p className="truncate text-sm text-zinc-500">{sub}</p></div>
     <div className="text-right"><p className={`font-display font-semibold ${green ? "text-green-600" : ""}`}>{right}</p><p className="text-sm text-zinc-500">{note}</p></div>
   </div>;
 }
 
-function Activity({ blocks, me }) {
+function Detail({ data, onClose }) {
+  return <div className="fixed inset-0 z-40 grid place-items-center bg-black/30 p-4" onClick={onClose}>
+    <div className="max-h-[85vh] w-full max-w-lg overflow-y-auto bg-white p-5" onClick={e => e.stopPropagation()}>
+      <div className="mb-3 flex justify-between"><h2 className="font-display text-xl font-bold">{data.title}</h2><button onClick={onClose}>Close</button></div>
+      {data.fields.map(([k, v]) => <button key={k} className="block w-full border-t border-zinc-200 py-2 text-left" onClick={() => navigator.clipboard.writeText(String(v)).then(() => sileo.success({ title: `${k} copied` }))}>
+        <span className="text-sm text-zinc-500">{k}</span><span className="block break-all">{v}</span></button>)}
+    </div>
+  </div>;
+}
+
+const txDetail = b => {
+  const t = b.tx, made = t?.kind === "create";
+  return { title: "Transaction", fields: [
+    ["Type", t ? (made ? "Create coin" : "Send") : b.from === "genesis" ? "Genesis" : "Faucet claim"],
+    ["Hash", b.hash], ["Block", b.height], ["Time", new Date(b.time * 1000).toLocaleString()],
+    ...(t ? [["From", b.from], made ? ["Coin name", t.to] : ["To", t.to], [made ? "Supply" : "Amount", `${num(t.amount)} ${t.token}`], ["Fee", made ? "100 BSN" : "1 BSN"], ["Nonce", t.nonce], ["Signature", t.sig]]
+      : b.from === "genesis" ? [] : [["To", b.from], ["Amount", "1,000 BSN"]]),
+    ["Previous hash", b.prev]] };
+};
+
+function Activity({ blocks, me, onPick }) {
   if (!blocks.length) return <p className="box p-4 text-zinc-500">No activity yet.</p>;
   return <div className="box">{blocks.map(b => {
     const t = b.tx, made = t?.kind === "create";
@@ -50,7 +70,7 @@ function Activity({ blocks, me }) {
     const title = !t ? (got ? "Faucet claim" : "Genesis") : made ? "Created coin" : got ? "Received" : "Sent";
     const amount = !t ? (got ? "+1,000 BSN" : "") : `${made || got ? "+" : "−"}${num(t.amount)} ${t.token}`;
     const who = t && !made ? short(got ? b.from : t.to) : `Block ${b.height}`;
-    return <Row key={b.height} icon={got || made ? <ArrowDownLeft size={20} /> : <ArrowUpRight size={20} />} title={title} sub={who} right={amount} green={got} note={new Date(b.time * 1000).toLocaleDateString()} />;
+    return <Row key={b.height} onClick={() => onPick(txDetail(b))} icon={got || made ? <ArrowDownLeft size={20} /> : <ArrowUpRight size={20} />} title={title} sub={who} right={amount} green={got} note={new Date(b.time * 1000).toLocaleDateString()} />;
   })}</div>;
 }
 
@@ -66,6 +86,7 @@ export default function Home() {
   const [found, setFound] = useState(null);
   const [hide, setHide] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [detail, setDetail] = useState(null);
 
   async function refresh(w = wallet) {
     setStats(await api("stats"));
@@ -92,10 +113,13 @@ export default function Home() {
   const coins = { BSN: 0, ...account?.balances };
   const history = account?.history || [];
   const locked = !wallet && !["Explorer"].includes(tab);
+  const coin = (k, t = stats?.tokens[k]) => setDetail({ title: k, fields: k === "BSN"
+    ? [["Name", "BISON"], ["Address", "Native coin (no address)"], ["Creator", "Genesis"], ["Supply", "1,000,000,000"]]
+    : [["Name", t?.name], ["Coin address", t?.address], ["Creator", t?.creator], ["Supply", num(t?.supply ?? 0)]] });
   const tokens = <div className="box">{Object.entries(coins).map(([k, v]) =>
-    <Row key={k} icon={k === "BSN" ? <img src="/logo.png" alt="" /> : k[0]} title={k} sub={k === "BSN" ? "BISON" : stats?.tokens[k]?.name} right={hide ? "••••" : `${num(v)} ${k}`} />)}</div>;
+    <Row key={k} onClick={() => coin(k)} icon={k === "BSN" ? <img src="/logo.png" alt="" /> : k[0]} title={k} sub={k === "BSN" ? "BISON" : stats?.tokens[k]?.name} right={hide ? "••••" : `${num(v)} ${k}`} />)}</div>;
 
-  return <MoodProvider model={model}><Toaster position="bottom-center" /><div className="min-h-screen md:grid md:grid-cols-[240px_1fr]">
+  return <MoodProvider model={model}><Toaster position="bottom-center" />{detail && <Detail data={detail} onClose={() => setDetail(null)} />}<div className="min-h-screen md:grid md:grid-cols-[240px_1fr]">
     <aside className="border-b border-zinc-200 p-3 md:border-r md:border-b-0 md:p-5">
       <div className="flex items-center gap-3 font-display text-2xl font-bold"><img src="/logo.png" alt="" className="size-10" />BISON</div>
       <nav className="mt-3 flex gap-1 overflow-x-auto md:mt-8 md:flex-col">{NAV.map(([t, Icon]) =>
@@ -128,7 +152,7 @@ export default function Home() {
         <div className="box mt-6 grid grid-cols-3 divide-x divide-zinc-200">{[["Coins", Object.keys(coins).length], ["Block height", stats?.height ?? "–"], ["Activity", history.length >= 20 ? "20+" : history.length]].map(([k, v]) =>
           <div key={k} className="p-4"><p className="text-sm text-zinc-500">{k}</p><p className="font-display text-2xl font-bold">{v}</p></div>)}</div>
         <Head title="Tokens" />{tokens}
-        <Head title="Recent activity" onAll={() => go("Activity")} /><Activity blocks={history.slice(0, 3)} me={wallet.address} />
+        <Head title="Recent activity" onAll={() => go("Activity")} /><Activity onPick={setDetail} blocks={history.slice(0, 3)} me={wallet.address} />
       </>}
 
       {!locked && tab === "Send" && <SendForm coins={coins} busy={busy} me={wallet.address} onSend={submit(async f => {
@@ -144,14 +168,18 @@ export default function Home() {
         <button className="btn w-full" disabled={busy}>Create coin (100 BSN)</button></form>}
 
       {tab === "Explorer" && <>
-        <form onSubmit={e => { e.preventDefault(); const q = new FormData(e.currentTarget).get("q").trim(); run(async () => setFound({ q, ...await api("account/" + encodeURIComponent(q)) })); }}>
-          <input name="q" placeholder="Search a bsn1 address" required /><button className="btn">Search</button></form>
-        {found && <><Head title={short(found.q)} /><p className="mb-3">{Object.entries(found.balances || {}).map(([k, v]) => `${num(v)} ${k}`).join(", ") || "Empty wallet"}</p><Activity blocks={found.history} me={found.q} /></>}
+        <form onSubmit={e => { e.preventDefault(); const q = new FormData(e.currentTarget).get("q").trim(); const hit = Object.entries(stats?.tokens || {}).find(([k, t]) => t.address === q || k === q.toUpperCase());
+          if (hit) return coin(hit[0]);
+          run(async () => setFound({ q, ...await api("account/" + encodeURIComponent(q)) })); }}>
+          <input name="q" placeholder="Wallet address, coin address or symbol" required /><button className="btn">Search</button></form>
+        {found && <><Head title={short(found.q)} /><p className="mb-3">{Object.entries(found.balances || {}).map(([k, v]) => `${num(v)} ${k}`).join(", ") || "Empty wallet"}</p><Activity onPick={setDetail} blocks={found.history} me={found.q} /></>}
+        <Head title="Coins" />
+        <div className="box">{["BSN", ...Object.keys(stats?.tokens || {})].map(k => <Row key={k} onClick={() => coin(k)} icon={k[0]} title={k} sub={k === "BSN" ? "BISON" : stats.tokens[k].address} />)}</div>
         <Head title="Latest blocks" />
-        <div className="box">{stats?.blocks.map(b => <Row key={b.height} icon="#" title={`Block ${b.height}`} sub={b.hash} right={b.tx ? b.tx.token : ""} note={new Date(b.time * 1000).toLocaleTimeString()} />)}</div>
+        <div className="box">{stats?.blocks.map(b => <Row key={b.height} onClick={() => setDetail(txDetail(b))} icon="#" title={`Block ${b.height}`} sub={b.hash} right={b.tx ? b.tx.token : ""} note={new Date(b.time * 1000).toLocaleTimeString()} />)}</div>
       </>}
 
-      {!locked && tab === "Activity" && <Activity blocks={history} me={wallet.address} />}
+      {!locked && tab === "Activity" && <Activity onPick={setDetail} blocks={history} me={wallet.address} />}
 
       {!locked && tab === "Settings" && <div className="box grid gap-3 p-6">
         <button className="btn" onClick={() => copy(localStorage.getItem("bsn"), "Secret key copied. Keep it private.")}>Back up secret key</button>
