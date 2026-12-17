@@ -35,7 +35,7 @@ fn path() -> String { std::env::var("DATA_FILE").unwrap_or("bison.json".into()) 
 fn address(pk: &str) -> Option<String> {
     let b = hex::decode(pk).ok()?;
     if b.len() != 32 { return None; }
-    bech32::encode("bsn", Sha256::digest(&b)[..20].to_base32(), Variant::Bech32).ok()
+    bech32::encode("bsn", Sha256::digest(&b)[..20].to_vec().to_base32(), Variant::Bech32).ok()
 }
 fn valid(a: &str) -> bool { matches!(bech32::decode(a), Ok((h, d, _)) if h == "bsn" && d.len() == 32) }
 
