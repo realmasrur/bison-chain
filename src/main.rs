@@ -37,6 +37,9 @@ fn address(pk: &str) -> Option<String> {
     if b.len() != 32 { return None; }
     bech32::encode("bsn", Sha256::digest(&b)[..20].to_vec().to_base32(), Variant::Bech32).ok()
 }
+fn coin_address(symbol: &str) -> String {
+    bech32::encode("bsnc", Sha256::digest(symbol)[..20].to_vec().to_base32(), Variant::Bech32).unwrap_or_default()
+}
 fn valid(a: &str) -> bool { a == a.to_ascii_lowercase() && matches!(bech32::decode(a), Ok((h, d, _)) if h == "bsn" && d.len() == 32) }
 
 impl Chain {
@@ -100,7 +103,9 @@ impl Chain {
 
 async fn stats(State(db): State<Db>) -> Json<Value> {
     let c = db.lock().unwrap();
-    Json(json!({"height": c.blocks.back().map(|b| b.height), "pool": c.get(POOL, "BSN"), "tokens": c.tokens,
+    let tokens: BTreeMap<_, _> = c.tokens.iter().map(|(k, t)| (k.clone(),
+        json!({"name": t.name, "supply": t.supply, "creator": t.creator, "address": coin_address(k)}))).collect();
+    Json(json!({"height": c.blocks.back().map(|b| b.height), "pool": c.get(POOL, "BSN"), "tokens": tokens,
         "blocks": c.blocks.iter().rev().take(20).collect::<Vec<_>>()}))
 }
 async fn account(State(db): State<Db>, Path(a): Path<String>) -> Res {
