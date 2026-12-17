@@ -107,7 +107,7 @@ export default function Home() {
         <MoodBadge />
         {wallet && <button className="bg-zinc-100 px-4 py-3" onClick={() => copy(wallet.address, "Address copied")}>{short(wallet.address)}</button>}
       </div>
-      <div className="mb-2 min-h-8">{busy && <Loader />}</div>
+      {busy && <div className="fixed inset-0 z-50 grid place-items-center bg-white/30 backdrop-blur-md"><Loader /></div>}
 
       {locked && <div className="box p-6">
         <h1 className="mb-4 font-display text-2xl font-bold">Set up your wallet</h1>
