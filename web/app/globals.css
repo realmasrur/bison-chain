@@ -7,3 +7,10 @@ input, select { @apply w-full border border-zinc-300 bg-white p-3 mb-3; }
 .soft { @apply bg-zinc-200 px-4 py-3 font-semibold hover:bg-zinc-300; }
 .box { @apply border border-zinc-300; }
 button:focus-visible { @apply outline-2 outline-offset-2 outline-deep; }
+.loader { display: grid; grid-template-columns: repeat(3, 8px); gap: 2px; width: max-content; }
+.loader i { width: 8px; height: 8px; background: #172EFF; animation: px 1s infinite ease-in-out; }
+@keyframes px { 0%, 100% { opacity: .15; } 50% { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .loader i { animation: none; } }
+form[data-state="2"] button:disabled, form[data-state="3"] button:disabled { opacity: 0.2; }
+form[data-state="3"] .terms { color: #151515; font-weight: 600; }
+.hint { opacity: var(--mood, 0); }

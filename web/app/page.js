@@ -2,6 +2,33 @@
 import { useEffect, useState } from "react";
 import { LayoutGrid, Send, Download, CirclePlus, Globe, Clock, Settings, Eye, EyeOff, ArrowUpRight, ArrowDownLeft } from "lucide-react";
 import { api, open, create, send } from "../lib/chain";
+import { Toaster, sileo } from "sileo";
+import { MoodProvider, useMood } from "./mood-recognition";
+import model from "./mood-recognition/MoodRecognition.json";
+
+const Loader = () => <div className="loader" role="status" aria-label="Loading">{[0, 1, 2, 3, 4, 5, 6, 7, 8].map(i => <i key={i} style={{ animationDelay: `${(i % 3 + Math.floor(i / 3)) * 0.12}s` }} />)}</div>;
+
+function MoodBadge() {
+  const { mood } = useMood();
+  return mood ? <span className="bg-zinc-100 px-4 py-3">Mood: {mood}</span> : null;
+}
+
+function SendForm({ coins, busy, me, onSend }) {
+  const { mood } = useMood();
+  const [agreed, setAgreed] = useState(false);
+  const [to, setTo] = useState("");
+  const own = to.trim().toLowerCase() === me;
+  const state = agreed ? 1 : mood === "frustrated" ? 3 : mood === "confused" || mood === "lost" ? 2 : 1;
+  return <form data-state={state} onSubmit={onSend}>
+    <select name="coin">{Object.keys(coins).map(k => <option key={k}>{k}</option>)}</select>
+    <input name="to" placeholder="bsn1 address" value={to} onChange={e => { setTo(e.target.value); setAgreed(false); }} required />
+    {own && <p className="mb-3 text-red-600">You can’t send coins to your own address.</p>}
+    <input name="amount" type="number" min="1" step="1" placeholder="Amount" required />
+    <button className="btn mb-3 w-full" disabled={!agreed || busy || own}>Send (fee 1 BSN)</button>
+    <label className="terms flex gap-2 text-zinc-500"><input type="checkbox" className="!m-0 !w-auto" checked={agreed} onChange={e => setAgreed(e.target.checked)} />I checked the address. Transfers can’t be undone.</label>
+    <p className="hint mt-2">Tick the box to unlock Send.</p>
+  </form>;
+}
 
 const NAV = [["Overview", LayoutGrid], ["Send", Send], ["Receive", Download], ["Create coin", CirclePlus], ["Explorer", Globe], ["Activity", Clock], ["Settings", Settings]];
 const short = a => a.length > 16 ? `${a.slice(0, 8)}…${a.slice(-4)}` : a;
@@ -38,7 +65,6 @@ export default function Home() {
   const [account, setAccount] = useState(null);
   const [found, setFound] = useState(null);
   const [hide, setHide] = useState(false);
-  const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
 
   async function refresh(w = wallet) {
@@ -46,8 +72,8 @@ export default function Home() {
     if (w) setAccount(await api("account/" + w.address));
   }
   async function run(fn, done = "") {
-    setBusy(true); setMsg("");
-    try { await fn(); setMsg(done); } catch (e) { setMsg(e.message); }
+    setBusy(true);
+    try { await fn(); if (done) sileo.success({ title: done }); } catch (e) { sileo.error({ title: "That didn’t work", description: e.message }); }
     setBusy(false);
   }
   const use = async w => { setWallet(w); await refresh(w); };
@@ -69,7 +95,7 @@ export default function Home() {
   const tokens = <div className="box">{Object.entries(coins).map(([k, v]) =>
     <Row key={k} icon={k === "BSN" ? <img src="/logo.png" alt="" /> : k[0]} title={k} sub={k === "BSN" ? "BISON" : stats?.tokens[k]?.name} right={hide ? "••••" : `${num(v)} ${k}`} />)}</div>;
 
-  return <div className="min-h-screen md:grid md:grid-cols-[240px_1fr]">
+  return <MoodProvider model={model}><Toaster position="bottom-center" /><div className="min-h-screen md:grid md:grid-cols-[240px_1fr]">
     <aside className="border-b border-zinc-200 p-3 md:border-r md:border-b-0 md:p-5">
       <div className="flex items-center gap-3 font-display text-2xl font-bold"><img src="/logo.png" alt="" className="size-10" />BISON</div>
       <nav className="mt-3 flex gap-1 overflow-x-auto md:mt-8 md:flex-col">{NAV.map(([t, Icon]) =>
@@ -78,9 +104,10 @@ export default function Home() {
     <main className="w-full max-w-3xl p-4 md:p-8">
       <div className="mb-6 flex justify-between gap-2 text-sm font-semibold">
         <span className="bg-zinc-100 px-4 py-3"><span className="text-green-600">●</span> Testnet</span>
+        <MoodBadge />
         {wallet && <button className="bg-zinc-100 px-4 py-3" onClick={() => copy(wallet.address, "Address copied")}>{short(wallet.address)}</button>}
       </div>
-      <p role="status" className="mb-2 min-h-6 text-deep">{busy ? "Working…" : msg}</p>
+      <div className="mb-2 min-h-8">{busy && <Loader />}</div>
 
       {locked && <div className="box p-6">
         <h1 className="mb-4 font-display text-2xl font-bold">Set up your wallet</h1>
@@ -104,10 +131,11 @@ export default function Home() {
         <Head title="Recent activity" onAll={() => go("Activity")} /><Activity blocks={history.slice(0, 3)} me={wallet.address} />
       </>}
 
-      {!locked && tab === "Send" && <form onSubmit={submit(async f => { await send(wallet, "send", f.to.trim(), f.coin, Number(f.amount)); await refresh(); }, "Sent")}>
-        <select name="coin">{Object.keys(coins).map(k => <option key={k}>{k}</option>)}</select>
-        <input name="to" placeholder="bsn1 address" required /><input name="amount" type="number" min="1" step="1" placeholder="Amount" required />
-        <button className="btn w-full" disabled={busy}>Send (fee 1 BSN)</button></form>}
+      {!locked && tab === "Send" && <SendForm coins={coins} busy={busy} me={wallet.address} onSend={submit(async f => {
+        const to = f.to.trim().toLowerCase();
+        if (to === wallet.address) throw new Error("You can’t send coins to your own address");
+        await send(wallet, "send", to, f.coin, Number(f.amount)); await refresh(); setTab("Activity");
+      }, "Sent")} />}
 
       {!locked && tab === "Receive" && <div className="box p-6"><p className="mb-4 font-display text-lg break-all">{wallet.address}</p><button className="btn" onClick={() => copy(wallet.address, "Address copied")}>Copy address</button></div>}
 
@@ -127,8 +155,8 @@ export default function Home() {
 
       {!locked && tab === "Settings" && <div className="box grid gap-3 p-6">
         <button className="btn" onClick={() => copy(localStorage.getItem("bsn"), "Secret key copied. Keep it private.")}>Back up secret key</button>
-        <button className="soft" onClick={() => { localStorage.removeItem("bsn"); setWallet(null); setAccount(null); setMsg("Wallet removed from this browser"); }}>Remove wallet</button>
+        <button className="soft" onClick={() => { localStorage.removeItem("bsn"); setWallet(null); setAccount(null); sileo.success({ title: "Wallet removed from this browser" }); }}>Remove wallet</button>
         <p className="text-sm text-zinc-500">Back up your key first. Without it a removed wallet cannot be restored.</p></div>}
     </main>
-  </div>;
+  </div></MoodProvider>;
 }
