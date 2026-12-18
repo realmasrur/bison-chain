@@ -58,7 +58,7 @@ const txDetail = b => {
   return { title: "Transaction", fields: [
     ["Type", t ? (made ? "Create coin" : "Send") : b.from === "genesis" ? "Genesis" : "Faucet claim"],
     ["Hash", b.hash], ["Block", b.height], ["Time", new Date(b.time * 1000).toLocaleString()],
-    ...(t ? [["From", b.from], made ? ["Coin name", t.to] : ["To", t.to], [made ? "Supply" : "Amount", `${num(t.amount)} ${t.token}`], ["Fee", made ? "100 BSN" : "1 BSN"], ["Nonce", t.nonce], ["Signature", t.sig]]
+    ...(t ? [["From", b.from], made ? ["Coin name", t.to] : t.kind === "deploy" ? ["Contract size", `${t.to.length / 2} bytes`] : ["To", t.to], [made ? "Supply" : "Amount", `${num(t.amount)} ${t.token}`], ["Fee", t.kind === "deploy" ? "50 BSN" : t.kind === "call" ? "2 BSN" : made ? "40 BSN" : "1 BSN"], ["Nonce", t.nonce], ["Signature", t.sig]]
       : b.from === "genesis" ? [] : [["To", b.from], ["Amount", "1,000 BSN"]]),
     ["Previous hash", b.prev]] };
 };
@@ -68,9 +68,10 @@ function Activity({ blocks, me, onPick }) {
   return <div className="box">{blocks.map(b => {
     const t = b.tx, made = t?.kind === "create";
     const got = t ? !made && t.to === me && b.from !== me : b.from !== "genesis";
-    const title = !t ? (got ? "Faucet claim" : "Genesis") : made ? "Created coin" : got ? "Received" : "Sent";
-    const amount = !t ? (got ? "+1,000 BSN" : "") : `${made || got ? "+" : "−"}${num(t.amount)} ${t.token}`;
-    const who = t && !made ? short(got ? b.from : t.to) : `Block ${b.height}`;
+    const cx = t?.kind === "deploy" || t?.kind === "call";
+    const title = !t ? (got ? "Faucet claim" : "Genesis") : cx ? (t.kind === "deploy" ? "Deployed contract" : "Called contract") : made ? "Created coin" : got ? "Received" : "Sent";
+    const amount = !t ? (got ? "+1,000 BSN" : "") : cx ? (t.kind === "deploy" ? "Contract" : `${t.token}(${t.amount})`) : `${made || got ? "+" : "−"}${num(t.amount)} ${t.token}`;
+    const who = t && !made && !cx ? short(got ? b.from : t.to) : `Block ${b.height}`;
     return <Row key={b.height} onClick={() => onPick(txDetail(b))} icon={got || made ? <ArrowDownLeft size={20} /> : <ArrowUpRight size={20} />} title={title} sub={who} right={amount} green={got} note={new Date(b.time * 1000).toLocaleDateString()} />;
   })}</div>;
 }
@@ -139,9 +140,12 @@ export default function Home() {
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [detail, setDetail] = useState(null);
+  const [ptab, setPtab] = useState("Coin");
+  const [contracts, setContracts] = useState([]);
 
   async function refresh(w = wallet) {
     setStats(await api("stats"));
+    setContracts(await api("contracts"));
     if (w) setAccount(await api("account/" + w.address));
   }
   async function run(fn, done = "") {
@@ -235,10 +239,34 @@ export default function Home() {
         </>)}
 
         {tab === "Playground" && (!wallet ? gate : <>
-          <p className="mb-4 text-zinc-600">Create your own coin on BISON. It costs 100 BSN and the whole supply goes to your wallet.</p>
+          <div className="mb-4 flex gap-1">{["Coin", "Contracts"].map(t => <button key={t} onClick={() => setPtab(t)} className={`px-4 py-3 ${t === ptab ? "bg-zinc-100 font-semibold" : "text-zinc-600"}`}>{t}</button>)}</div>
+          {ptab === "Coin" && <><p className="mb-4 text-zinc-600">Create your own coin on BISON. It costs 40 BSN and the whole supply goes to your wallet.</p>
           <form onSubmit={submit(async f => { await send(wallet, "create", f.name.trim(), f.symbol.trim().toUpperCase(), Number(f.supply)); await refresh(); }, "Coin created")}>
             <input name="name" placeholder="Name" required /><input name="symbol" placeholder="Symbol, 2–8 characters" required /><input name="supply" type="number" min="1" step="1" placeholder="Total supply" required />
-            <button className="btn w-full" disabled={busy}>Create coin (100 BSN)</button></form>
+            <button className="btn w-full" disabled={busy}>Create coin (40 BSN)</button></form>
+        </>}
+          {ptab === "Contracts" && <>
+            <p className="mb-4 text-zinc-600">Upload a compiled .wasm contract. Deploying costs 50 BSN and each call 2 BSN. Contracts can import <b>bsn.get</b>, <b>bsn.set</b> and <b>bsn.caller</b>, and each function takes one number and returns one number. <a className="underline" href="/counter.wasm" download>Download an example</a></p>
+            <form onSubmit={submit(async f => {
+              if (!f.file?.size) throw new Error("Choose a .wasm file");
+              const hex = [...new Uint8Array(await f.file.arrayBuffer())].map(x => x.toString(16).padStart(2, "0")).join("");
+              await send(wallet, "deploy", hex, "WASM", 1); await refresh();
+            }, "Contract deployed")}><input name="file" type="file" accept=".wasm" required /><button className="btn w-full" disabled={busy}>Deploy contract (50 BSN)</button></form>
+            <Head title="Contracts" />
+            {contracts.length ? <div className="box">{contracts.map(c => <Row key={c.address} onClick={() => setDetail({ title: "Contract", fields: [["Address", c.address], ["Creator", c.creator], ["Size", `${c.size} bytes`], ["Storage", JSON.stringify(c.state)]] })} icon="W" title={short(c.address)} sub={c.creator} />)}</div> : <p>No contracts yet.</p>}
+            {contracts.length > 0 && <><Head title="Call a contract" /><form>
+              <select name="addr">{contracts.map(c => <option key={c.address} value={c.address}>{short(c.address)}</option>)}</select>
+              <input name="fn" placeholder="Function name, e.g. inc" required /><input name="arg" type="number" step="1" placeholder="Number" required />
+              <div className="grid grid-cols-2 gap-3">
+                {[["Call (2 BSN)", true], ["Read (free)", false]].map(([label, write]) => <button key={label} type="button" className={write ? "btn" : "soft"} disabled={busy} onClick={e => {
+                  const f = Object.fromEntries(new FormData(e.currentTarget.form));
+                  run(async () => {
+                    if (write) { await send(wallet, "call", f.addr, f.fn.trim(), Number(f.arg)); await refresh(); }
+                    else sileo.success({ title: `Result: ${(await api(`view/${f.addr}/${encodeURIComponent(f.fn.trim())}/${f.arg}`)).result}` });
+                  }, write ? "Contract called" : "");
+                }}>{label}</button>)}
+              </div></form></>}
+          </>}
         </>)}
         </div>
         <footer className="mt-12 flex items-center justify-center gap-2 border-t border-zinc-200 pt-4 text-sm text-zinc-500"><span>Built by</span><img src="/builder.webp" alt="The builder of BISON" className="h-9" /></footer>
