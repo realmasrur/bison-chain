@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
-import { LayoutGrid, Send, Download, CirclePlus, Globe, Clock, Settings, Eye, EyeOff, ArrowUpRight, ArrowDownLeft } from "lucide-react";
+import { LayoutGrid, Globe, Wallet as WalletIcon, FlaskConical, Eye, EyeOff, ArrowUpRight, ArrowDownLeft } from "lucide-react";
+import { newPhrase, cleanPhrase, phraseOk, seedOf, lock, unlock, hasVault } from "../lib/vault";
 import { api, open, create, send } from "../lib/chain";
 import { Toaster, sileo } from "sileo";
 import { MoodProvider, useMood } from "./mood-recognition";
@@ -30,7 +31,7 @@ function SendForm({ coins, busy, me, onSend }) {
   </form>;
 }
 
-const NAV = [["Overview", LayoutGrid], ["Send", Send], ["Receive", Download], ["Create coin", CirclePlus], ["Explorer", Globe], ["Activity", Clock], ["Settings", Settings]];
+const NAV = [["Overview", LayoutGrid], ["Explorer", Globe], ["Wallet", WalletIcon], ["Playground", FlaskConical]];
 const short = a => a.length > 16 ? `${a.slice(0, 8)}…${a.slice(-4)}` : a;
 const num = n => Number(n).toLocaleString("en-US");
 
@@ -78,13 +79,60 @@ function Head({ title, onAll }) {
   return <div className="mt-8 mb-3 flex justify-between"><h2 className="font-display text-xl font-bold">{title}</h2>{onAll && <button onClick={onAll}>View all →</button>}</div>;
 }
 
+function Gate({ vault, run, onOpen }) {
+  const legacy = localStorage.getItem("bsn");
+  const [mode, setMode] = useState(vault ? "unlock" : legacy ? "legacy" : "start");
+  const [phrase, setPhrase] = useState("");
+  const [saved, setSaved] = useState(false);
+  const titles = { start: "Set up your wallet", create: "Your recovery phrase", restore: "Restore wallet", unlock: "Unlock wallet", legacy: "Protect your wallet" };
+  const submit = e => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.currentTarget));
+    run(async () => {
+      if (mode === "unlock") return onOpen(await unlock(f.pw));
+      if (f.pw.length < 8) throw new Error("Password needs 8 or more characters");
+      if (f.pw !== f.pw2) throw new Error("Passwords don’t match");
+      let d = { seed: legacy };
+      if (mode === "create") d = { mnemonic: phrase, seed: seedOf(phrase) };
+      if (mode === "restore") {
+        if (!phraseOk(f.words)) throw new Error("That recovery phrase isn’t valid");
+        const m = cleanPhrase(f.words); d = { mnemonic: m, seed: seedOf(m) };
+      }
+      await lock(d, f.pw); localStorage.removeItem("bsn"); await onOpen(d);
+    });
+  };
+  return <div className="box p-6">
+    <h1 className="mb-4 font-display text-2xl font-bold">{titles[mode]}</h1>
+    {mode === "start" && <div className="grid gap-3">
+      <button className="btn" onClick={() => { setPhrase(newPhrase()); setMode("create"); }}>Create new wallet</button>
+      <button className="soft" onClick={() => setMode("restore")}>I have a recovery phrase</button></div>}
+    {mode !== "start" && <form onSubmit={submit}>
+      {mode === "create" && <>
+        <p className="mb-3 text-zinc-600">Write these 12 words down in order. Anyone with them can take your coins, and nobody can recover them for you.</p>
+        <div className="mb-3 grid grid-cols-3 gap-2">{phrase.split(" ").map((w, i) => <span key={i} className="bg-zinc-100 p-2">{i + 1}. {w}</span>)}</div>
+        <label className="mb-3 flex gap-2"><input type="checkbox" className="!m-0 !w-auto" checked={saved} onChange={e => setSaved(e.target.checked)} />I wrote my recovery phrase down</label></>}
+      {mode === "restore" && <textarea name="words" rows={3} required placeholder="Enter your 12 words, separated by spaces" className="mb-3 w-full border border-zinc-300 p-3" />}
+      {mode === "legacy" && <p className="mb-3 text-zinc-600">This browser has an unprotected wallet. Add a password to lock it.</p>}
+      <input name="pw" type="password" autoComplete={mode === "unlock" ? "current-password" : "new-password"} placeholder={mode === "unlock" ? "Password" : "New password (8+ characters)"} required />
+      {mode !== "unlock" && <input name="pw2" type="password" autoComplete="new-password" placeholder="Repeat password" required />}
+      <button className="btn w-full" disabled={mode === "create" && !saved}>{mode === "unlock" ? "Unlock" : mode === "restore" ? "Restore wallet" : mode === "legacy" ? "Protect wallet" : "Create wallet"}</button>
+      {mode !== "unlock" && !vault && <button type="button" className="mt-3 underline" onClick={() => setMode(mode === "restore" ? "start" : "restore")}>{mode === "restore" ? "Back" : "Restore with a recovery phrase instead"}</button>}
+      {mode === "unlock" && <button type="button" className="mt-3 underline" onClick={() => setMode("restore")}>Restore with recovery phrase instead</button>}
+    </form>}
+  </div>;
+}
+
 export default function Home() {
   const [tab, setTab] = useState("Overview");
+  const [wtab, setWtab] = useState("Send");
   const [wallet, setWallet] = useState(null);
+  const [data, setData] = useState(null);
+  const [vault, setVault] = useState(null);
   const [stats, setStats] = useState(null);
   const [account, setAccount] = useState(null);
   const [found, setFound] = useState(null);
   const [hide, setHide] = useState(false);
+  const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [detail, setDetail] = useState(null);
 
@@ -97,11 +145,8 @@ export default function Home() {
     try { await fn(); if (done) sileo.success({ title: done }); } catch (e) { sileo.error({ title: "That didn’t work", description: e.message }); }
     setBusy(false);
   }
-  const use = async w => { setWallet(w); await refresh(w); };
-  useEffect(() => { run(async () => {
-    const seed = localStorage.getItem("bsn");
-    if (seed) await use(await open(seed)); else await refresh(null);
-  }); }, []);
+  const use = async d => { const w = await open(d.seed); setData(d); setWallet(w); setVault(true); await refresh(w); };
+  useEffect(() => { setVault(hasVault()); run(() => refresh(null)); }, []);
 
   const submit = (fn, done) => e => {
     e.preventDefault();
@@ -110,81 +155,90 @@ export default function Home() {
   };
   const go = t => { setTab(t); run(() => refresh()); };
   const copy = (text, done) => run(() => navigator.clipboard.writeText(text), done);
-  const coins = { BSN: 0, ...account?.balances };
-  const history = account?.history || [];
-  const locked = !wallet && !["Explorer"].includes(tab);
   const coin = (k, t = stats?.tokens[k]) => setDetail({ title: k, fields: k === "BSN"
     ? [["Name", "BISON"], ["Address", "Native coin (no address)"], ["Creator", "Genesis"], ["Supply", "1,000,000,000"]]
     : [["Name", t?.name], ["Coin address", t?.address], ["Creator", t?.creator], ["Supply", num(t?.supply ?? 0)]] });
-  const tokens = <div className="box">{Object.entries(coins).map(([k, v]) =>
-    <Row key={k} onClick={() => coin(k)} icon={k === "BSN" ? <img src="/logo.png" alt="" /> : k[0]} title={k} sub={k === "BSN" ? "BISON" : stats?.tokens[k]?.name} right={hide ? "••••" : `${num(v)} ${k}`} />)}</div>;
+  const coins = { BSN: 0, ...account?.balances };
+  const history = account?.history || [];
+  const gate = vault === null ? null : <Gate vault={vault} run={run} onOpen={use} />;
+  const blocks = list => <div className="box">{(list || []).map(b => <Row key={b.height} onClick={() => setDetail(txDetail(b))} icon="#" title={`Block ${b.height}`} sub={b.hash} right={b.tx ? b.tx.token : ""} note={new Date(b.time * 1000).toLocaleTimeString()} />)}</div>;
+  const created = Object.keys(stats?.tokens || {}).length;
 
-  return <MoodProvider model={model}><Toaster position="bottom-center" />{detail && <Detail data={detail} onClose={() => setDetail(null)} />}<div className="min-h-screen md:grid md:grid-cols-[240px_1fr]">
-    <aside className="border-b border-zinc-200 p-3 md:border-r md:border-b-0 md:p-5">
-      <div className="flex items-center gap-3 font-display text-2xl font-bold"><img src="/logo.png" alt="" className="size-10" />BISON</div>
-      <nav className="mt-3 flex gap-1 overflow-x-auto md:mt-8 md:flex-col">{NAV.map(([t, Icon]) =>
-        <button key={t} onClick={() => go(t)} className={`flex shrink-0 items-center gap-3 px-4 py-3 ${t === tab ? "bg-zinc-100 font-semibold" : "text-zinc-600"}`}><Icon size={20} />{t}</button>)}</nav>
-    </aside>
-    <main className="w-full max-w-3xl p-4 md:p-8">
-      <div className="mb-6 flex justify-between gap-2 text-sm font-semibold">
-        <span className="bg-zinc-100 px-4 py-3"><span className="text-green-600">●</span> Testnet</span>
-        <MoodBadge />
-        {wallet && <button className="bg-zinc-100 px-4 py-3" onClick={() => copy(wallet.address, "Address copied")}>{short(wallet.address)}</button>}
-      </div>
-      {busy && <div className="fixed inset-0 z-50 grid place-items-center bg-white/30 backdrop-blur-md"><Loader /></div>}
-
-      {locked && <div className="box p-6">
-        <h1 className="mb-4 font-display text-2xl font-bold">Set up your wallet</h1>
-        <button className="btn mb-4" disabled={busy} onClick={() => run(async () => use(await create()), "Wallet created. Back up your key in Settings.")}>Create wallet</button>
-        <form onSubmit={submit(async f => use(await open(f.key.trim())))}><input name="key" type="password" placeholder="Secret key" required /><button className="soft">Restore wallet</button></form>
-      </div>}
-
-      {!locked && tab === "Overview" && <>
-        <div className="box p-6">
-          <button className="flex items-center gap-2 text-zinc-500" onClick={() => setHide(!hide)}>Total balance {hide ? <EyeOff size={18} /> : <Eye size={18} />}</button>
-          <p className="my-3 font-display text-5xl font-bold break-all">{hide ? "••••••" : num(coins.BSN)} <span className="text-2xl">BSN</span></p>
-          <div className="grid grid-cols-3 gap-3">
-            <button className="btn" onClick={() => go("Send")}>Send</button>
-            <button className="soft" onClick={() => go("Receive")}>Receive</button>
-            <button className="soft" disabled={busy} onClick={() => run(async () => { await api("faucet/" + wallet.address, { method: "POST" }); await refresh(); }, "1,000 BSN received")}>Faucet</button>
-          </div>
+  return <MoodProvider model={model}><Toaster position="bottom-center" />{detail && <Detail data={detail} onClose={() => setDetail(null)} />}
+    {busy && <div className="fixed inset-0 z-50 grid place-items-center bg-white/30 backdrop-blur-md"><Loader /></div>}
+    <div className="min-h-screen md:grid md:grid-cols-[240px_1fr]">
+      <aside className="border-b border-zinc-200 p-3 md:border-r md:border-b-0 md:p-5">
+        <div className="flex items-center gap-3 font-display text-2xl font-bold"><img src="/logo.png" alt="" className="size-10" />BISON</div>
+        <nav className="mt-3 flex gap-1 overflow-x-auto md:mt-8 md:flex-col">{NAV.map(([t, Icon]) =>
+          <button key={t} onClick={() => go(t)} className={`flex shrink-0 items-center gap-3 px-4 py-3 ${t === tab ? "bg-zinc-100 font-semibold" : "text-zinc-600"}`}><Icon size={20} />{t}</button>)}</nav>
+      </aside>
+      <main className="flex w-full max-w-3xl flex-col p-4 md:p-8">
+        <div className="mb-6 flex justify-between gap-2 text-sm font-semibold">
+          <span className="bg-zinc-100 px-4 py-3"><span className="text-green-600">●</span> Testnet</span>
+          <MoodBadge />
+          {wallet && <button className="bg-zinc-100 px-4 py-3" onClick={() => copy(wallet.address, "Address copied")}>{short(wallet.address)}</button>}
         </div>
-        <div className="box mt-6 grid grid-cols-3 divide-x divide-zinc-200">{[["Coins", Object.keys(coins).length], ["Block height", stats?.height ?? "–"], ["Activity", history.length >= 20 ? "20+" : history.length]].map(([k, v]) =>
-          <div key={k} className="p-4"><p className="text-sm text-zinc-500">{k}</p><p className="font-display text-2xl font-bold">{v}</p></div>)}</div>
-        <Head title="Tokens" />{tokens}
-        <Head title="Recent activity" onAll={() => go("Activity")} /><Activity onPick={setDetail} blocks={history.slice(0, 3)} me={wallet.address} />
-      </>}
+        <div className="flex-1">
 
-      {!locked && tab === "Send" && <SendForm coins={coins} busy={busy} me={wallet.address} onSend={submit(async f => {
-        const to = f.to.trim().toLowerCase();
-        if (to === wallet.address) throw new Error("You can’t send coins to your own address");
-        await send(wallet, "send", to, f.coin, Number(f.amount)); await refresh(); setTab("Activity");
-      }, "Sent")} />}
+        {tab === "Overview" && <>
+          <div className="box grid grid-cols-3 divide-x divide-zinc-200">{[["Block height", stats?.height ?? "–"], ["Coins created", created], ["Faucet pool", num(stats?.pool ?? 0)]].map(([k, v]) =>
+            <div key={k} className="p-4"><p className="text-sm text-zinc-500">{k}</p><p className="font-display text-2xl font-bold">{v}</p></div>)}</div>
+          <Head title="Latest transactions" onAll={() => go("Explorer")} />{blocks(stats?.blocks.slice(0, 5))}
+        </>}
 
-      {!locked && tab === "Receive" && <div className="box p-6"><p className="mb-4 font-display text-lg break-all">{wallet.address}</p><button className="btn" onClick={() => copy(wallet.address, "Address copied")}>Copy address</button></div>}
+        {tab === "Explorer" && <>
+          <form onSubmit={e => { e.preventDefault(); const q = new FormData(e.currentTarget).get("q").trim();
+            const hit = Object.entries(stats?.tokens || {}).find(([k, t]) => t.address === q || k === q.toUpperCase());
+            if (hit) return coin(hit[0]);
+            run(async () => setFound({ q, ...await api("account/" + encodeURIComponent(q.toLowerCase())) })); }}>
+            <input name="q" placeholder="Wallet address, coin address or symbol" required /><button className="btn">Search</button></form>
+          {found && <>
+            <div className="box mt-4 p-5">
+              <p className="text-sm text-zinc-500">Wallet</p>
+              <button className="text-left font-display text-lg break-all" onClick={() => copy(found.q, "Address copied")}>{found.q}</button>
+              <div className="mt-4 grid grid-cols-2 gap-3">{Object.entries(found.balances || { BSN: 0 }).map(([k, v]) => <div key={k} className="bg-zinc-100 p-3"><p className="text-sm text-zinc-500">{k}</p><p className="font-display text-xl font-bold">{num(v)}</p></div>)}</div>
+              <p className="mt-3 text-sm text-zinc-500">{found.nonce} sent transactions</p>
+            </div>
+            <Head title="Transactions" /><Activity onPick={setDetail} blocks={found.history} me={found.q} />
+          </>}
+          <Head title="Latest blocks" />{blocks(stats?.blocks)}
+        </>}
 
-      {!locked && tab === "Create coin" && <form onSubmit={submit(async f => { await send(wallet, "create", f.name.trim(), f.symbol.trim().toUpperCase(), Number(f.supply)); await refresh(); }, "Coin created")}>
-        <input name="name" placeholder="Name" required /><input name="symbol" placeholder="Symbol, 2–8 characters" required /><input name="supply" type="number" min="1" step="1" placeholder="Total supply" required />
-        <button className="btn w-full" disabled={busy}>Create coin (100 BSN)</button></form>}
+        {tab === "Wallet" && (!wallet ? gate : <>
+          <div className="box p-6">
+            <button className="flex items-center gap-2 text-zinc-500" onClick={() => setHide(!hide)}>Total balance {hide ? <EyeOff size={18} /> : <Eye size={18} />}</button>
+            <p className="my-3 font-display text-5xl font-bold break-all">{hide ? "••••••" : num(coins.BSN)} <span className="text-2xl">BSN</span></p>
+            <button className="soft" disabled={busy} onClick={() => run(async () => { await api("faucet/" + wallet.address, { method: "POST" }); await refresh(); }, "1,000 BSN received")}>Claim faucet</button>
+          </div>
+          {Object.keys(coins).length > 1 && <div className="box mt-4">{Object.entries(coins).filter(([k]) => k !== "BSN").map(([k, v]) => <Row key={k} onClick={() => coin(k)} icon={k[0]} title={k} sub={stats?.tokens[k]?.name} right={hide ? "••••" : `${num(v)} ${k}`} />)}</div>}
+          <div className="mt-6 flex gap-1 overflow-x-auto">{["Send", "Receive", "History", "Backup"].map(t => <button key={t} onClick={() => setWtab(t)} className={`px-4 py-3 ${t === wtab ? "bg-zinc-100 font-semibold" : "text-zinc-600"}`}>{t}</button>)}</div>
+          <div className="mt-4">
+            {wtab === "Send" && <SendForm coins={coins} busy={busy} me={wallet.address} onSend={submit(async f => {
+              const to = f.to.trim().toLowerCase();
+              if (to === wallet.address) throw new Error("You can’t send coins to your own address");
+              await send(wallet, "send", to, f.coin, Number(f.amount)); await refresh(); setWtab("History");
+            }, "Sent")} />}
+            {wtab === "Receive" && <div className="box p-6"><p className="mb-4 font-display text-lg break-all">{wallet.address}</p><button className="btn" onClick={() => copy(wallet.address, "Address copied")}>Copy address</button></div>}
+            {wtab === "History" && <Activity onPick={setDetail} blocks={history} me={wallet.address} />}
+            {wtab === "Backup" && <div className="box grid gap-3 p-6">
+              {data?.mnemonic ? <><button className="soft" onClick={() => setShow(!show)}>{show ? "Hide" : "Show"} recovery phrase</button>
+                {show && <div className="grid grid-cols-3 gap-2">{data.mnemonic.split(" ").map((w, i) => <span key={i} className="bg-zinc-100 p-2">{i + 1}. {w}</span>)}</div>}</>
+                : <p className="text-zinc-600">This older wallet has no recovery phrase. Send your coins to a new wallet to get one.</p>}
+              <button className="soft" onClick={() => { setWallet(null); setData(null); setAccount(null); setShow(false); }}>Lock wallet</button>
+              <button className="soft" onClick={() => { if (confirm("Remove this wallet from this browser? You will need your recovery phrase to restore it.")) { localStorage.removeItem("bsn-vault"); localStorage.removeItem("bsn"); setWallet(null); setData(null); setAccount(null); setVault(false); sileo.success({ title: "Wallet removed" }); } }}>Remove wallet</button>
+            </div>}
+          </div>
+        </>)}
 
-      {tab === "Explorer" && <>
-        <form onSubmit={e => { e.preventDefault(); const q = new FormData(e.currentTarget).get("q").trim(); const hit = Object.entries(stats?.tokens || {}).find(([k, t]) => t.address === q || k === q.toUpperCase());
-          if (hit) return coin(hit[0]);
-          run(async () => setFound({ q, ...await api("account/" + encodeURIComponent(q)) })); }}>
-          <input name="q" placeholder="Wallet address, coin address or symbol" required /><button className="btn">Search</button></form>
-        {found && <><Head title={short(found.q)} /><p className="mb-3">{Object.entries(found.balances || {}).map(([k, v]) => `${num(v)} ${k}`).join(", ") || "Empty wallet"}</p><Activity onPick={setDetail} blocks={found.history} me={found.q} /></>}
-        <Head title="Coins" />
-        <div className="box">{["BSN", ...Object.keys(stats?.tokens || {})].map(k => <Row key={k} onClick={() => coin(k)} icon={k[0]} title={k} sub={k === "BSN" ? "BISON" : stats.tokens[k].address} />)}</div>
-        <Head title="Latest blocks" />
-        <div className="box">{stats?.blocks.map(b => <Row key={b.height} onClick={() => setDetail(txDetail(b))} icon="#" title={`Block ${b.height}`} sub={b.hash} right={b.tx ? b.tx.token : ""} note={new Date(b.time * 1000).toLocaleTimeString()} />)}</div>
-      </>}
-
-      {!locked && tab === "Activity" && <Activity onPick={setDetail} blocks={history} me={wallet.address} />}
-
-      {!locked && tab === "Settings" && <div className="box grid gap-3 p-6">
-        <button className="btn" onClick={() => copy(localStorage.getItem("bsn"), "Secret key copied. Keep it private.")}>Back up secret key</button>
-        <button className="soft" onClick={() => { localStorage.removeItem("bsn"); setWallet(null); setAccount(null); sileo.success({ title: "Wallet removed from this browser" }); }}>Remove wallet</button>
-        <p className="text-sm text-zinc-500">Back up your key first. Without it a removed wallet cannot be restored.</p></div>}
-    </main>
-  </div></MoodProvider>;
+        {tab === "Playground" && (!wallet ? gate : <>
+          <p className="mb-4 text-zinc-600">Create your own coin on BISON. It costs 100 BSN and the whole supply goes to your wallet.</p>
+          <form onSubmit={submit(async f => { await send(wallet, "create", f.name.trim(), f.symbol.trim().toUpperCase(), Number(f.supply)); await refresh(); }, "Coin created")}>
+            <input name="name" placeholder="Name" required /><input name="symbol" placeholder="Symbol, 2–8 characters" required /><input name="supply" type="number" min="1" step="1" placeholder="Total supply" required />
+            <button className="btn w-full" disabled={busy}>Create coin (100 BSN)</button></form>
+        </>)}
+        </div>
+        <footer className="mt-12 flex items-center gap-3 border-t border-zinc-200 pt-4 text-zinc-500"><span>Built by</span><img src="/builder.webp" alt="The builder of BISON" className="h-16" /></footer>
+      </main>
+    </div>
+  </MoodProvider>;
 }
