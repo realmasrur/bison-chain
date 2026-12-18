@@ -95,8 +95,12 @@ function Gate({ vault, run, onOpen }) {
       let d = { seed: legacy };
       if (mode === "create") d = { mnemonic: phrase, seed: seedOf(phrase) };
       if (mode === "restore") {
-        if (!phraseOk(f.words)) throw new Error("That recovery phrase isn’t valid");
-        const m = cleanPhrase(f.words); d = { mnemonic: m, seed: seedOf(m) };
+        const raw = f.words.trim();
+        if (/^[0-9a-f]{64}$/i.test(raw)) d = { seed: raw.toLowerCase() };
+        else {
+          if (!phraseOk(raw)) throw new Error("That isn’t a valid recovery phrase or secret key");
+          const m = cleanPhrase(raw); d = { mnemonic: m, seed: seedOf(m) };
+        }
       }
       await lock(d, f.pw); localStorage.removeItem("bsn"); await onOpen(d);
     });
@@ -111,7 +115,7 @@ function Gate({ vault, run, onOpen }) {
         <p className="mb-3 text-zinc-600">Write these 12 words down in order. Anyone with them can take your coins, and nobody can recover them for you.</p>
         <div className="mb-3 grid grid-cols-3 gap-2">{phrase.split(" ").map((w, i) => <span key={i} className="bg-zinc-100 p-2">{i + 1}. {w}</span>)}</div>
         <label className="mb-3 flex gap-2"><input type="checkbox" className="!m-0 !w-auto" checked={saved} onChange={e => setSaved(e.target.checked)} />I wrote my recovery phrase down</label></>}
-      {mode === "restore" && <textarea name="words" rows={3} required placeholder="Enter your 12 words, separated by spaces" className="mb-3 w-full border border-zinc-300 p-3" />}
+      {mode === "restore" && <textarea name="words" rows={3} required placeholder="12 recovery words, or a 64-character secret key" className="mb-3 w-full border border-zinc-300 p-3" />}
       {mode === "legacy" && <p className="mb-3 text-zinc-600">This browser has an unprotected wallet. Add a password to lock it.</p>}
       <input name="pw" type="password" autoComplete={mode === "unlock" ? "current-password" : "new-password"} placeholder={mode === "unlock" ? "Password" : "New password (8+ characters)"} required />
       {mode !== "unlock" && <input name="pw2" type="password" autoComplete="new-password" placeholder="Repeat password" required />}
@@ -237,7 +241,7 @@ export default function Home() {
             <button className="btn w-full" disabled={busy}>Create coin (100 BSN)</button></form>
         </>)}
         </div>
-        <footer className="mt-12 flex items-center gap-3 border-t border-zinc-200 pt-4 text-zinc-500"><span>Built by</span><img src="/builder.webp" alt="The builder of BISON" className="h-16" /></footer>
+        <footer className="mt-12 flex items-center justify-center gap-2 border-t border-zinc-200 pt-4 text-sm text-zinc-500"><span>Built by</span><img src="/builder.webp" alt="The builder of BISON" className="h-9" /></footer>
       </main>
     </div>
   </MoodProvider>;
