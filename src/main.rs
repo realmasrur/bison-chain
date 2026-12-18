@@ -1,4 +1,4 @@
-use axum::{extract::{Path, State}, routing::{get, post}, Json, Router};
+use axum::{extract::{Path, State}, http::header, response::IntoResponse, routing::{get, post}, Json, Router};
 use bech32::{ToBase32, Variant};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -13,6 +13,7 @@ const CREATE_FEE: u64 = 40;
 const DRIP: u64 = 1000;
 const DEPLOY_FEE: u64 = 50;
 const CALL_FEE: u64 = 2;
+const LOGO_FEE: u64 = 5;
 const KEEP: usize = 2000;
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -20,7 +21,7 @@ struct Tx { pk: String, kind: String, to: String, token: String, amount: u64, no
 #[derive(Serialize, Deserialize, Clone)]
 struct Block { height: u64, time: u64, prev: String, hash: String, from: String, tx: Option<Tx> }
 #[derive(Serialize, Deserialize)]
-struct Token { name: String, supply: u64, creator: String }
+struct Token { name: String, supply: u64, creator: String, #[serde(default)] logo: String }
 #[derive(Serialize, Deserialize)]
 struct Contract { creator: String, code: String, #[serde(default)] state: BTreeMap<u64, i64> }
 struct Host { store: BTreeMap<u64, i64>, caller: i64, limits: StoreLimits }
@@ -103,7 +104,7 @@ impl Chain {
             eprintln!("save failed");
         }
     }
-    fn apply(&mut self, tx: Tx) -> Result<(), &'static str> {
+    fn apply(&mut self, mut tx: Tx) -> Result<(), &'static str> {
         let from = address(&tx.pk).ok_or("bad public key")?;
         let pk: [u8; 32] = hex::decode(&tx.pk).map_err(|_| "bad key")?.try_into().map_err(|_| "bad key")?;
         let sig: [u8; 64] = hex::decode(&tx.sig).map_err(|_| "bad signature")?.try_into().map_err(|_| "bad signature")?;
@@ -133,7 +134,7 @@ impl Chain {
                 self.sub(&from, "BSN", CREATE_FEE);
                 self.add(POOL, "BSN", CREATE_FEE);
                 self.add(&from, s, tx.amount);
-                self.tokens.insert(s.clone(), Token { name: tx.to.clone(), supply: tx.amount, creator: from.clone() });
+                self.tokens.insert(s.clone(), Token { name: tx.to.clone(), supply: tx.amount, creator: from.clone(), logo: String::new() });
             }
             "deploy" => {
                 if tx.to.len() > 65536 || tx.to.len() % 2 == 1 { return Err("contract too large (32 KB max)"); }
@@ -144,6 +145,7 @@ impl Chain {
                 self.sub(&from, "BSN", DEPLOY_FEE);
                 self.add(POOL, "BSN", DEPLOY_FEE);
                 self.contracts.insert(contract_address(&from, tx.nonce), Contract { creator: from.clone(), code: tx.to.clone(), state: BTreeMap::new() });
+                tx.to = format!("{} bytes", tx.to.len() / 2);
             }
             "call" => {
                 if self.get(&from, "BSN") < CALL_FEE { return Err("calling costs 2 BSN"); }
@@ -153,6 +155,18 @@ impl Chain {
                 exec(&code, &mut c.state, caller_id(&from), &tx.token, tx.amount as i64).map_err(|_| "call failed: unknown function, out of gas or error")?;
                 self.sub(&from, "BSN", CALL_FEE);
                 self.add(POOL, "BSN", CALL_FEE);
+            }
+            "logo" => {
+                if self.get(&from, "BSN") < LOGO_FEE { return Err("setting a logo costs 5 BSN"); }
+                if self.tokens.get(&tx.token).ok_or("unknown coin")?.creator != from { return Err("only the coin creator can set its logo"); }
+                if tx.to.len() > 32768 || tx.to.len() % 2 == 1 { return Err("logo too large (16 KB max)"); }
+                let b = hex::decode(&tx.to).map_err(|_| "bad logo data")?;
+                let ok = b.starts_with(&[0x89, b'P', b'N', b'G']) || b.starts_with(&[0xFF, 0xD8, 0xFF]) || (b.len() > 12 && &b[..4] == b"RIFF" && &b[8..12] == b"WEBP");
+                if !ok { return Err("logo must be PNG, JPEG or WebP"); }
+                self.tokens.get_mut(&tx.token).unwrap().logo = tx.to.clone();
+                self.sub(&from, "BSN", LOGO_FEE);
+                self.add(POOL, "BSN", LOGO_FEE);
+                tx.to = format!("{} bytes", tx.to.len() / 2);
             }
             _ => return Err("unknown transaction"),
         }
@@ -166,7 +180,7 @@ impl Chain {
 async fn stats(State(db): State<Db>) -> Json<Value> {
     let c = db.lock().unwrap();
     let tokens: BTreeMap<_, _> = c.tokens.iter().map(|(k, t)| (k.clone(),
-        json!({"name": t.name, "supply": t.supply, "creator": t.creator, "address": coin_address(k)}))).collect();
+        json!({"name": t.name, "supply": t.supply, "creator": t.creator, "address": coin_address(k), "logo": t.logo.len()}))).collect();
     Json(json!({"height": c.blocks.back().map(|b| b.height), "pool": c.get(POOL, "BSN"), "tokens": tokens,
         "blocks": c.blocks.iter().rev().take(20).collect::<Vec<_>>()}))
 }
@@ -187,6 +201,16 @@ async fn view(State(db): State<Db>, Path((a, f, x)): Path<(String, String, i64)>
     let mut st = k.state.clone();
     let r = exec(&code, &mut st, 0, &f, x).map_err(|e| bad(&e))?;
     Ok(Json(json!({"result": r})))
+}
+async fn logo(State(db): State<Db>, Path(s): Path<String>) -> impl IntoResponse {
+    let c = db.lock().unwrap();
+    match c.tokens.get(&s).filter(|t| !t.logo.is_empty()).and_then(|t| hex::decode(&t.logo).ok()) {
+        Some(b) => {
+            let ct = if b[0] == 0x89 { "image/png" } else if b[0] == 0xFF { "image/jpeg" } else { "image/webp" };
+            ([(header::CONTENT_TYPE, ct), (header::CACHE_CONTROL, "public, max-age=86400")], b).into_response()
+        }
+        None => axum::http::StatusCode::NOT_FOUND.into_response(),
+    }
 }
 async fn addr(Path(pk): Path<String>) -> Res { address(&pk).map(|a| Json(json!({"address": a}))).ok_or(bad("bad key")) }
 async fn faucet(State(db): State<Db>, Path(a): Path<String>) -> Res {
@@ -223,6 +247,7 @@ async fn main() {
         .route("/api/address/:pk", get(addr))
         .route("/api/faucet/:a", post(faucet))
         .route("/api/tx", post(submit))
+        .route("/api/logo/:s", get(logo))
         .route("/api/contracts", get(contracts))
         .route("/api/view/:a/:f/:x", get(view))
         .with_state(Arc::new(Mutex::new(chain)));
