@@ -6,6 +6,17 @@ export async function api(path, options) {
   if (!r.ok) throw new Error((await r.text()).slice(0, 120) || "Node is offline");
   return r.json();
 }
+export async function logoHex(file) {
+  const bmp = await createImageBitmap(file), c = document.createElement("canvas");
+  c.width = c.height = 96;
+  const s = Math.min(bmp.width, bmp.height);
+  c.getContext("2d").drawImage(bmp, (bmp.width - s) / 2, (bmp.height - s) / 2, s, s, 0, 0, 96, 96);
+  for (const q of [0.85, 0.6, 0.4]) {
+    const b = await new Promise(r => c.toBlob(r, "image/webp", q));
+    if (b && b.size <= 16384) return hex(new Uint8Array(await b.arrayBuffer()));
+  }
+  throw new Error("Logo is too detailed. Try a simpler image.");
+}
 export async function open(seed) {
   if (!/^[0-9a-f]{64}$/i.test(seed)) throw new Error("Key must be 64 hex characters");
   const kp = nacl.sign.keyPair.fromSeed(bytes(seed));
