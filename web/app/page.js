@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { LayoutGrid, Globe, Wallet as WalletIcon, FlaskConical, Eye, EyeOff, ArrowUpRight, ArrowDownLeft } from "lucide-react";
 import { newPhrase, cleanPhrase, phraseOk, seedOf, lock, unlock, hasVault } from "../lib/vault";
-import { api, open, create, send } from "../lib/chain";
+import { api, open, create, send, logoHex } from "../lib/chain";
 import { Toaster, sileo } from "sileo";
 import { MoodProvider, useMood } from "./mood-recognition";
 import model from "./mood-recognition/MoodRecognition.json";
@@ -46,7 +46,7 @@ function Row({ icon, title, sub, right, note, green, onClick }) {
 function Detail({ data, onClose }) {
   return <div className="fixed inset-0 z-40 grid place-items-center bg-black/30 p-4" onClick={onClose}>
     <div className="max-h-[85vh] w-full max-w-lg overflow-y-auto bg-white p-5" onClick={e => e.stopPropagation()}>
-      <div className="mb-3 flex justify-between"><h2 className="font-display text-xl font-bold">{data.title}</h2><button onClick={onClose}>Close</button></div>
+      <div className="mb-3 flex justify-between"><h2 className="flex items-center gap-3 font-display text-xl font-bold">{data.logoUrl && <img src={data.logoUrl} alt="" className="size-10 object-cover" />}{data.title}</h2><button onClick={onClose}>Close</button></div>
       {data.fields.map(([k, v]) => <button key={k} className="block w-full border-t border-zinc-200 py-2 text-left" onClick={() => navigator.clipboard.writeText(String(v)).then(() => sileo.success({ title: `${k} copied` }))}>
         <span className="text-sm text-zinc-500">{k}</span><span className="block break-all">{v}</span></button>)}
     </div>
@@ -58,7 +58,7 @@ const txDetail = b => {
   return { title: "Transaction", fields: [
     ["Type", t ? (made ? "Create coin" : "Send") : b.from === "genesis" ? "Genesis" : "Faucet claim"],
     ["Hash", b.hash], ["Block", b.height], ["Time", new Date(b.time * 1000).toLocaleString()],
-    ...(t ? [["From", b.from], made ? ["Coin name", t.to] : t.kind === "deploy" ? ["Contract size", `${t.to.length / 2} bytes`] : ["To", t.to], [made ? "Supply" : "Amount", `${num(t.amount)} ${t.token}`], ["Fee", t.kind === "deploy" ? "50 BSN" : t.kind === "call" ? "2 BSN" : made ? "40 BSN" : "1 BSN"], ["Nonce", t.nonce], ["Signature", t.sig]]
+    ...(t ? [["From", b.from], made ? ["Coin name", t.to] : t.kind === "deploy" ? ["Contract size", t.to] : ["To", t.to], [made ? "Supply" : "Amount", `${num(t.amount)} ${t.token}`], ["Fee", t.kind === "deploy" ? "50 BSN" : t.kind === "call" ? "2 BSN" : t.kind === "logo" ? "5 BSN" : made ? "40 BSN" : "1 BSN"], ["Nonce", t.nonce], ["Signature", t.sig]]
       : b.from === "genesis" ? [] : [["To", b.from], ["Amount", "1,000 BSN"]]),
     ["Previous hash", b.prev]] };
 };
@@ -68,9 +68,9 @@ function Activity({ blocks, me, onPick }) {
   return <div className="box">{blocks.map(b => {
     const t = b.tx, made = t?.kind === "create";
     const got = t ? !made && t.to === me && b.from !== me : b.from !== "genesis";
-    const cx = t?.kind === "deploy" || t?.kind === "call";
-    const title = !t ? (got ? "Faucet claim" : "Genesis") : cx ? (t.kind === "deploy" ? "Deployed contract" : "Called contract") : made ? "Created coin" : got ? "Received" : "Sent";
-    const amount = !t ? (got ? "+1,000 BSN" : "") : cx ? (t.kind === "deploy" ? "Contract" : `${t.token}(${t.amount})`) : `${made || got ? "+" : "−"}${num(t.amount)} ${t.token}`;
+    const cx = ["deploy", "call", "logo"].includes(t?.kind);
+    const title = !t ? (got ? "Faucet claim" : "Genesis") : cx ? ({ deploy: "Deployed contract", call: "Called contract", logo: "Set coin logo" })[t.kind] : made ? "Created coin" : got ? "Received" : "Sent";
+    const amount = !t ? (got ? "+1,000 BSN" : "") : cx ? ({ deploy: "Contract", call: `${t.token}(${t.amount})`, logo: t.token })[t.kind] : `${made || got ? "+" : "−"}${num(t.amount)} ${t.token}`;
     const who = t && !made && !cx ? short(got ? b.from : t.to) : `Block ${b.height}`;
     return <Row key={b.height} onClick={() => onPick(txDetail(b))} icon={got || made ? <ArrowDownLeft size={20} /> : <ArrowUpRight size={20} />} title={title} sub={who} right={amount} green={got} note={new Date(b.time * 1000).toLocaleDateString()} />;
   })}</div>;
@@ -163,7 +163,8 @@ export default function Home() {
   };
   const go = t => { setTab(t); run(() => refresh()); };
   const copy = (text, done) => run(() => navigator.clipboard.writeText(text), done);
-  const coin = (k, t = stats?.tokens[k]) => setDetail({ title: k, fields: k === "BSN"
+  const ico = k => k === "BSN" ? <img src="/logo.png" alt="" className="size-full object-cover" /> : stats?.tokens[k]?.logo ? <img src={`/api/logo/${k}?v=${stats.tokens[k].logo}`} alt="" className="size-full object-cover" /> : k[0];
+  const coin = (k, t = stats?.tokens[k]) => setDetail({ title: k, logoUrl: k === "BSN" ? "/logo.png" : t?.logo ? `/api/logo/${k}?v=${t.logo}` : null, fields: k === "BSN"
     ? [["Name", "BISON"], ["Address", "Native coin (no address)"], ["Creator", "Genesis"], ["Supply", "1,000,000,000"]]
     : [["Name", t?.name], ["Coin address", t?.address], ["Creator", t?.creator], ["Supply", num(t?.supply ?? 0)]] });
   const coins = { BSN: 0, ...account?.balances };
@@ -218,7 +219,7 @@ export default function Home() {
             <p className="my-3 font-display text-5xl font-bold break-all">{hide ? "••••••" : num(coins.BSN)} <span className="text-2xl">BSN</span></p>
             <button className="soft" disabled={busy} onClick={() => run(async () => { await api("faucet/" + wallet.address, { method: "POST" }); await refresh(); }, "1,000 BSN received")}>Claim faucet</button>
           </div>
-          {Object.keys(coins).length > 1 && <div className="box mt-4">{Object.entries(coins).filter(([k]) => k !== "BSN").map(([k, v]) => <Row key={k} onClick={() => coin(k)} icon={k[0]} title={k} sub={stats?.tokens[k]?.name} right={hide ? "••••" : `${num(v)} ${k}`} />)}</div>}
+          {Object.keys(coins).length > 1 && <div className="box mt-4">{Object.entries(coins).filter(([k]) => k !== "BSN").map(([k, v]) => <Row key={k} onClick={() => coin(k)} icon={ico(k)} title={k} sub={stats?.tokens[k]?.name} right={hide ? "••••" : `${num(v)} ${k}`} />)}</div>}
           <div className="mt-6 flex gap-1 overflow-x-auto">{["Send", "Receive", "History", "Backup"].map(t => <button key={t} onClick={() => setWtab(t)} className={`px-4 py-3 ${t === wtab ? "bg-zinc-100 font-semibold" : "text-zinc-600"}`}>{t}</button>)}</div>
           <div className="mt-4">
             {wtab === "Send" && <SendForm coins={coins} busy={busy} me={wallet.address} onSend={submit(async f => {
@@ -241,9 +242,18 @@ export default function Home() {
         {tab === "Playground" && (!wallet ? gate : <>
           <div className="mb-4 flex gap-1">{["Coin", "Contracts"].map(t => <button key={t} onClick={() => setPtab(t)} className={`px-4 py-3 ${t === ptab ? "bg-zinc-100 font-semibold" : "text-zinc-600"}`}>{t}</button>)}</div>
           {ptab === "Coin" && <><p className="mb-4 text-zinc-600">Create your own coin on BISON. It costs 40 BSN and the whole supply goes to your wallet.</p>
-          <form onSubmit={submit(async f => { await send(wallet, "create", f.name.trim(), f.symbol.trim().toUpperCase(), Number(f.supply)); await refresh(); }, "Coin created")}>
+          <form onSubmit={submit(async f => { const sym = f.symbol.trim().toUpperCase();
+            await send(wallet, "create", f.name.trim(), sym, Number(f.supply));
+            if (f.logo?.size) await send(wallet, "logo", await logoHex(f.logo), sym, 1);
+            await refresh(); }, "Coin created")}>
             <input name="name" placeholder="Name" required /><input name="symbol" placeholder="Symbol, 2–8 characters" required /><input name="supply" type="number" min="1" step="1" placeholder="Total supply" required />
+            <label className="mb-1 block text-sm text-zinc-500">Logo (optional, +5 BSN)</label><input name="logo" type="file" accept="image/*" />
             <button className="btn w-full" disabled={busy}>Create coin (40 BSN)</button></form>
+            {Object.entries(stats?.tokens || {}).some(([, t]) => t.creator === wallet.address) && <>
+              <Head title="Change a coin logo" />
+              <form onSubmit={submit(async f => { await send(wallet, "logo", await logoHex(f.logo), f.coin, 1); await refresh(); }, "Logo updated")}>
+                <select name="coin">{Object.entries(stats.tokens).filter(([, t]) => t.creator === wallet.address).map(([k]) => <option key={k}>{k}</option>)}</select>
+                <input name="logo" type="file" accept="image/*" required /><button className="soft w-full" disabled={busy}>Set logo (5 BSN)</button></form></>}
         </>}
           {ptab === "Contracts" && <>
             <p className="mb-4 text-zinc-600">Upload a compiled .wasm contract. Deploying costs 50 BSN and each call 2 BSN. Contracts can import <b>bsn.get</b>, <b>bsn.set</b> and <b>bsn.caller</b>, and each function takes one number and returns one number. <a className="underline" href="/counter.wasm" download>Download an example</a></p>
