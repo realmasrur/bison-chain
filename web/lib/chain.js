@@ -10,7 +10,6 @@ export async function open(seed) {
   if (!/^[0-9a-f]{64}$/i.test(seed)) throw new Error("Key must be 64 hex characters");
   const kp = nacl.sign.keyPair.fromSeed(bytes(seed));
   const { address } = await api("address/" + hex(kp.publicKey));
-  localStorage.setItem("bsn", seed);
   return { kp, address };
 }
 export const create = () => open(hex(nacl.randomBytes(32)));
