@@ -37,25 +37,24 @@ fn check_module(code: &[u8]) -> Result<(), &'static str> {
     Ok(())
 }
 fn exec(code: &[u8], state: &mut BTreeMap<u64, i64>, caller: i64, func: &str, arg: i64) -> Result<i64, String> {
-    let e = |x: wasmi::Error| x.to_string();
     let mut cfg = Config::default();
     cfg.consume_fuel(true);
     let engine = Engine::new(&cfg);
-    let module = Module::new(&engine, code).map_err(e)?;
+    let module = Module::new(&engine, code).map_err(|x| x.to_string())?;
     let limits = StoreLimitsBuilder::new().memory_size(1 << 20).instances(1).build();
     let mut store = Store::new(&engine, Host { store: state.clone(), caller, limits });
     store.limiter(|h| &mut h.limits);
     store.add_fuel(200_000).map_err(|x| x.to_string())?;
     let mut linker = <Linker<Host>>::new(&engine);
-    linker.func_wrap("bsn", "get", |c: Caller<'_, Host>, k: i64| -> i64 { *c.data().store.get(&(k as u64)).unwrap_or(&0) }).map_err(e)?;
+    linker.func_wrap("bsn", "get", |c: Caller<'_, Host>, k: i64| -> i64 { *c.data().store.get(&(k as u64)).unwrap_or(&0) }).map_err(|x| x.to_string())?;
     linker.func_wrap("bsn", "set", |mut c: Caller<'_, Host>, k: i64, v: i64| {
         let h = c.data_mut();
         if h.store.len() < 256 || h.store.contains_key(&(k as u64)) { h.store.insert(k as u64, v); }
-    }).map_err(e)?;
-    linker.func_wrap("bsn", "caller", |c: Caller<'_, Host>| -> i64 { c.data().caller }).map_err(e)?;
-    let inst = linker.instantiate(&mut store, &module).map_err(e)?.start(&mut store).map_err(e)?;
-    let f = inst.get_typed_func::<i64, i64>(&store, func).map_err(e)?;
-    let out = f.call(&mut store, arg).map_err(e)?;
+    }).map_err(|x| x.to_string())?;
+    linker.func_wrap("bsn", "caller", |c: Caller<'_, Host>| -> i64 { c.data().caller }).map_err(|x| x.to_string())?;
+    let inst = linker.instantiate(&mut store, &module).map_err(|x| x.to_string())?.start(&mut store).map_err(|x| x.to_string())?;
+    let f = inst.get_typed_func::<i64, i64>(&store, func).map_err(|x| x.to_string())?;
+    let out = f.call(&mut store, arg).map_err(|x| x.to_string())?;
     *state = store.into_data().store;
     Ok(out)
 }
