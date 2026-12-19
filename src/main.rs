@@ -64,7 +64,13 @@ fn exec(code: &[u8], state: &mut BTreeMap<u64, i64>, caller: i64, func: &str, ar
 }
 
 #[derive(Serialize, Deserialize, Default)]
-struct Pool { a: String, b: String, ra: u64, rb: u64, total: u64, lp: BTreeMap<String, u64> }
+struct Pool { a: String, b: String, ra: u64, rb: u64, total: u64, lp: BTreeMap<String, u64>, #[serde(default)] hist: Vec<(u64, f64)> }
+fn mark(p: &mut Pool) {
+    if p.ra == 0 || p.rb == 0 { return; }
+    let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    p.hist.push((t, p.rb as f64 / p.ra as f64));
+    if p.hist.len() > 300 { p.hist.remove(0); }
+}
 fn pair(a: &str, b: &str) -> (String, String) { if a < b { (a.into(), b.into()) } else { (b.into(), a.into()) } }
 fn isqrt(n: u128) -> u128 { if n < 2 { return n; } let (mut x, mut y) = (n, (n + 1) / 2); while y < x { x = y; y = (x + n / x) / 2; } x }
 
@@ -206,6 +212,7 @@ impl Chain {
                 let p = self.pools.entry(key).or_insert_with(|| Pool { a: x.clone(), b: y.clone(), ..Default::default() });
                 p.ra += ux; p.rb += uy; p.total += mint;
                 *p.lp.entry(from.clone()).or_default() += mint;
+                mark(p);
             }
             "rmliq" => {
                 let (x, y) = pair(&tx.token, &tx.to);
@@ -238,6 +245,7 @@ impl Chain {
                 self.add(&from, &outc, out);
                 let p = self.pools.get_mut(&key).unwrap();
                 if inn == p.a { p.ra += tx.amount; p.rb -= out; } else { p.rb += tx.amount; p.ra -= out; }
+                mark(p);
             }
             _ => return Err("unknown transaction"),
         }
@@ -285,7 +293,7 @@ async fn logo(State(db): State<Db>, Path(s): Path<String>) -> impl IntoResponse 
 }
 async fn pools(State(db): State<Db>) -> Json<Value> {
     let c = db.lock().unwrap();
-    Json(json!(c.pools.iter().map(|(k, p)| json!({"key": k, "a": p.a, "b": p.b, "ra": p.ra, "rb": p.rb, "total": p.total, "lp": p.lp})).collect::<Vec<_>>()))
+    Json(json!(c.pools.iter().map(|(k, p)| json!({"key": k, "a": p.a, "b": p.b, "ra": p.ra, "rb": p.rb, "total": p.total, "lp": p.lp, "hist": p.hist})).collect::<Vec<_>>()))
 }
 async fn addr(Path(pk): Path<String>) -> Res { address(&pk).map(|a| Json(json!({"address": a}))).ok_or(bad("bad key")) }
 async fn faucet(State(db): State<Db>, Path(a): Path<String>) -> Res {
