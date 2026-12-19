@@ -9,12 +9,12 @@ use std::{collections::*, sync::{Arc, Mutex}, time::{SystemTime, UNIX_EPOCH}};
 
 const POOL: &str = "faucet";
 const SEND_FEE: u64 = 1;
-const CREATE_FEE: u64 = 40;
-const DRIP: u64 = 1000;
-const DEPLOY_FEE: u64 = 50;
-const CALL_FEE: u64 = 2;
-const LOGO_FEE: u64 = 5;
-const MARKET_FEE: u64 = 1;
+const CREATE_FEE: u64 = 1;
+const DRIP: u64 = 1;
+const DEPLOY_FEE: u64 = 1;
+const CALL_FEE: u64 = 1;
+const LOGO_FEE: u64 = 1;
+const MARKET_EVERY: u64 = 10;
 const VERIFIED: &str = "bsn1jt4jj8qha0lmv00m2t2ew95aqt6ln3se62vpl2";
 const USDT_ADDR: &str = "bsnc1e2gqd0flkq7n2hdwalunkf97jzh65m3ucxeysh";
 const KEEP: usize = 2000;
@@ -77,6 +77,12 @@ fn isqrt(n: u128) -> u128 { if n < 2 { return n; } let (mut x, mut y) = (n, (n +
 #[derive(Serialize, Deserialize, Default)]
 struct Chain {
     #[serde(default)]
+    seeded: bool,
+    #[serde(default)]
+    ticks: BTreeMap<String, u64>,
+    #[serde(default)]
+    claim_time: BTreeMap<String, u64>,
+    #[serde(default)]
     pools: BTreeMap<String, Pool>,
     #[serde(default)]
     contracts: BTreeMap<String, Contract>,
@@ -103,6 +109,11 @@ fn coin_address(symbol: &str) -> String {
 fn valid(a: &str) -> bool { a == a.to_ascii_lowercase() && matches!(bech32::decode(a), Ok((h, d, _)) if h == "bsn" && d.len() == 32) }
 
 impl Chain {
+    fn fee_due(&self, from: &str) -> u64 { if self.ticks.get(from).unwrap_or(&0) + 1 >= MARKET_EVERY { 1 } else { 0 } }
+    fn tick(&mut self, from: &str, fee: u64) {
+        { let t = self.ticks.entry(from.into()).or_default(); *t = if fee > 0 { 0 } else { *t + 1 }; }
+        if fee > 0 { self.sub(from, "BSN", fee); self.add(POOL, "BSN", fee); }
+    }
     fn can_pay(&self, from: &str, items: &[(&str, u64)]) -> bool {
         let mut need: BTreeMap<&str, u64> = BTreeMap::new();
         for (s, n) in items { *need.entry(*s).or_default() += n; }
@@ -133,6 +144,7 @@ impl Chain {
         VerifyingKey::from_bytes(&pk).map_err(|_| "bad key")?
             .verify(msg.as_bytes(), &Signature::from_bytes(&sig)).map_err(|_| "signature does not match")?;
         if tx.nonce != *self.nonces.get(&from).unwrap_or(&0) { return Err("wrong nonce, try again"); }
+        let mfee = self.fee_due(&from);
         if tx.amount == 0 || tx.amount > 1_000_000_000_000 { return Err("amount must be 1 to 1 trillion"); }
         match tx.kind.as_str() {
             "send" => {
@@ -151,7 +163,7 @@ impl Chain {
                 if !(2..=8).contains(&s.len()) || !s.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()) { return Err("symbol: 2-8 capitals or digits"); }
                 if s == "BSN" || self.tokens.contains_key(s) { return Err("symbol already taken"); }
                 if tx.to.is_empty() || tx.to.len() > 32 || !tx.to.chars().all(|c| c.is_ascii_alphanumeric() || c == ' ') { return Err("name: letters, numbers, spaces (max 32)"); }
-                if self.get(&from, "BSN") < CREATE_FEE { return Err("creating a coin costs 40 BSN"); }
+                if self.get(&from, "BSN") < CREATE_FEE { return Err("creating a coin costs 1 BSN"); }
                 self.sub(&from, "BSN", CREATE_FEE);
                 self.add(POOL, "BSN", CREATE_FEE);
                 self.add(&from, s, tx.amount);
@@ -162,14 +174,14 @@ impl Chain {
                 let code = hex::decode(&tx.to).map_err(|_| "bad contract data")?;
                 check_module(&code)?;
                 if self.contracts.len() >= 300 { return Err("contract limit reached"); }
-                if self.get(&from, "BSN") < DEPLOY_FEE { return Err("deploying costs 50 BSN"); }
+                if self.get(&from, "BSN") < DEPLOY_FEE { return Err("deploying costs 1 BSN"); }
                 self.sub(&from, "BSN", DEPLOY_FEE);
                 self.add(POOL, "BSN", DEPLOY_FEE);
                 self.contracts.insert(contract_address(&from, tx.nonce), Contract { creator: from.clone(), code: tx.to.clone(), state: BTreeMap::new() });
                 tx.to = format!("{} bytes", tx.to.len() / 2);
             }
             "call" => {
-                if self.get(&from, "BSN") < CALL_FEE { return Err("calling costs 2 BSN"); }
+                if self.get(&from, "BSN") < CALL_FEE { return Err("calling costs 1 BSN"); }
                 if tx.token.len() > 32 || !tx.token.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') { return Err("bad function name"); }
                 let c = self.contracts.get_mut(&tx.to).ok_or("unknown contract")?;
                 let code = hex::decode(&c.code).map_err(|_| "corrupt contract")?;
@@ -178,7 +190,7 @@ impl Chain {
                 self.add(POOL, "BSN", CALL_FEE);
             }
             "logo" => {
-                if self.get(&from, "BSN") < LOGO_FEE { return Err("setting a logo costs 5 BSN"); }
+                if self.get(&from, "BSN") < LOGO_FEE { return Err("setting a logo costs 1 BSN"); }
                 if self.tokens.get(&tx.token).ok_or("unknown coin")?.creator != from { return Err("only the coin creator can set its logo"); }
                 if tx.to.len() > 32768 || tx.to.len() % 2 == 1 { return Err("logo too large (16 KB max)"); }
                 let b = hex::decode(&tx.to).map_err(|_| "bad logo data")?;
@@ -206,9 +218,9 @@ impl Chain {
                     (ux, uy, (ux as u128 * total as u128 / ra as u128) as u64)
                 };
                 if mint == 0 || ux == 0 || uy == 0 { return Err("amounts too small"); }
-                if !self.can_pay(&from, &[(&x, ux), (&y, uy), ("BSN", MARKET_FEE)]) { return Err("not enough balance (fee 1 BSN)"); }
+                if !self.can_pay(&from, &[(&x, ux), (&y, uy), ("BSN", mfee)]) { return Err("not enough balance (market fee: 1 BSN per 10 trades)"); }
                 self.sub(&from, &x, ux); self.sub(&from, &y, uy);
-                self.sub(&from, "BSN", MARKET_FEE); self.add(POOL, "BSN", MARKET_FEE);
+                self.tick(&from, mfee);
                 let p = self.pools.entry(key).or_insert_with(|| Pool { a: x.clone(), b: y.clone(), ..Default::default() });
                 p.ra += ux; p.rb += uy; p.total += mint;
                 *p.lp.entry(from.clone()).or_default() += mint;
@@ -220,8 +232,8 @@ impl Chain {
                 let (ra, rb, total, mine) = self.pools.get(&key).map(|p| (p.ra, p.rb, p.total, *p.lp.get(&from).unwrap_or(&0))).ok_or("no pool for this pair")?;
                 if tx.amount > mine { return Err("you don't own that much liquidity"); }
                 let (ox, oy) = ((ra as u128 * tx.amount as u128 / total as u128) as u64, (rb as u128 * tx.amount as u128 / total as u128) as u64);
-                if !self.can_pay(&from, &[("BSN", MARKET_FEE)]) { return Err("not enough BSN for the 1 BSN fee"); }
-                self.sub(&from, "BSN", MARKET_FEE); self.add(POOL, "BSN", MARKET_FEE);
+                if !self.can_pay(&from, &[("BSN", mfee)]) { return Err("not enough BSN for the market fee"); }
+                self.tick(&from, mfee);
                 self.add(&from, &x, ox); self.add(&from, &y, oy);
                 let p = self.pools.get_mut(&key).unwrap();
                 p.ra -= ox; p.rb -= oy; p.total -= tx.amount;
@@ -239,9 +251,9 @@ impl Chain {
                 let out = (amt * 997 * rout as u128 / (rin as u128 * 1000 + amt * 997)) as u64;
                 if out == 0 || out >= rout { return Err("swap too small or too large for this pool"); }
                 if out < min_out { return Err("price moved: output below your minimum"); }
-                if !self.can_pay(&from, &[(&inn, tx.amount), ("BSN", MARKET_FEE)]) { return Err("not enough balance (fee 1 BSN)"); }
+                if !self.can_pay(&from, &[(&inn, tx.amount), ("BSN", mfee)]) { return Err("not enough balance (market fee: 1 BSN per 10 trades)"); }
                 self.sub(&from, &inn, tx.amount);
-                self.sub(&from, "BSN", MARKET_FEE); self.add(POOL, "BSN", MARKET_FEE);
+                self.tick(&from, mfee);
                 self.add(&from, &outc, out);
                 let p = self.pools.get_mut(&key).unwrap();
                 if inn == p.a { p.ra += tx.amount; p.rb -= out; } else { p.rb += tx.amount; p.ra -= out; }
@@ -300,7 +312,9 @@ async fn faucet(State(db): State<Db>, Path(a): Path<String>) -> Res {
     if !valid(&a) { return Err(bad("invalid bsn1 address")); }
     let mut c = db.lock().unwrap();
     if c.get(POOL, "BSN") < DRIP { return Err(bad("faucet is empty")); }
-    if !c.claimed.insert(a.clone()) { return Err(bad("this wallet already claimed")); }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    if now.saturating_sub(*c.claim_time.get(&a).unwrap_or(&0)) < 86400 { return Err(bad("already claimed today, come back in 24 hours")); }
+    c.claim_time.insert(a.clone(), now);
     c.sub(POOL, "BSN", DRIP);
     c.add(&a, "BSN", DRIP);
     c.seal(&a, None);
@@ -322,6 +336,13 @@ async fn main() {
     if chain.blocks.is_empty() {
         chain.add(POOL, "BSN", 1_000_000_000);
         chain.seal("genesis", None);
+        chain.save();
+    }
+    if !chain.seeded && chain.get(POOL, "BSN") >= 10_000_000 {
+        chain.sub(POOL, "BSN", 10_000_000);
+        chain.add(VERIFIED, "BSN", 10_000_000);
+        chain.seeded = true;
+        chain.seal("owner-grant", None);
         chain.save();
     }
     let app = Router::new()
