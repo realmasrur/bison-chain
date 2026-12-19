@@ -15,14 +15,14 @@ function MoodBadge() {
   return mood ? <span className="bg-zinc-100 px-4 py-3">Mood: {mood}</span> : null;
 }
 
-function SendForm({ coins, busy, me, onSend }) {
+function SendForm({ coins, busy, me, onSend, opts }) {
   const { mood } = useMood();
   const [agreed, setAgreed] = useState(false);
   const [to, setTo] = useState("");
   const own = to.trim().toLowerCase() === me;
   const state = agreed ? 1 : mood === "frustrated" ? 3 : mood === "confused" || mood === "lost" ? 2 : 1;
   return <form data-state={state} onSubmit={onSend}>
-    <select name="coin">{Object.keys(coins).map(k => <option key={k}>{k}</option>)}</select>
+    <Pick name="coin" options={opts(Object.keys(coins))} />
     <input name="to" placeholder="bsn1 address" value={to} onChange={e => { setTo(e.target.value); setAgreed(false); }} required />
     {own && <p className="mb-3 text-red-600">You can’t send coins to your own address.</p>}
     <input name="amount" type="number" min="1" step="1" placeholder="Amount" required />
@@ -41,6 +41,24 @@ function Row({ icon, title, sub, right, note, green, onClick }) {
     <div className="grid size-11 shrink-0 place-items-center bg-zinc-100 font-display font-bold">{icon}</div>
     <div className="min-w-0 flex-1"><p className="font-semibold">{title}</p><p className="truncate text-sm text-zinc-500">{sub}</p></div>
     <div className="text-right"><p className={`font-display font-semibold ${green ? "text-green-600" : ""}`}>{right}</p><p className="text-sm text-zinc-500">{note}</p></div>
+  </div>;
+}
+
+function Pick({ name, value, defaultValue, onChange, options }) {
+  const [open, setOpen] = useState(false);
+  const [inner, setInner] = useState(defaultValue);
+  const val = value ?? inner ?? options[0]?.value;
+  const cur = options.find(o => o.value === val) || options[0];
+  return <div className="relative mb-3">
+    {name && <input type="hidden" name={name} value={val ?? ""} />}
+    <button type="button" aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen(!open)} className="flex w-full items-center justify-between gap-2 border border-zinc-300 bg-white p-3 text-left">
+      <span className="flex items-center gap-2">{cur?.icon}{cur?.label}</span><span aria-hidden>▾</span></button>
+    {open && <>
+      <div className="fixed inset-0 z-20" onClick={() => setOpen(false)} />
+      <ul role="listbox" className="absolute z-30 mt-1 max-h-64 w-full overflow-y-auto border border-zinc-300 bg-white shadow-lg">
+        {options.map(o => <li key={o.value}><button type="button" role="option" aria-selected={o.value === val} className={`flex w-full items-center gap-2 p-3 text-left hover:bg-zinc-100 ${o.value === val ? "bg-zinc-50 font-semibold" : ""}`}
+          onClick={() => { setInner(o.value); onChange?.(o.value); setOpen(false); }}>{o.icon}{o.label}</button></li>)}
+      </ul></>}
   </div>;
 }
 
@@ -165,7 +183,8 @@ export default function Home() {
   const [detail, setDetail] = useState(null);
   const [quote, setQuote] = useState("USDT");
   const [pools, setPools] = useState([]);
-  const [sw, setSw] = useState({ from: "USDC", to: "USDT", amt: "" });
+  const [tr, setTr] = useState({ asset: "BSN", side: "buy", pay: "USDT", amt: "" });
+  const sw = tr.side === "buy" ? { from: tr.pay, to: tr.asset, amt: tr.amt } : { from: tr.asset, to: tr.pay, amt: tr.amt };
   const [ptab, setPtab] = useState("Coin");
   const [contracts, setContracts] = useState([]);
 
@@ -212,10 +231,17 @@ export default function Home() {
   };
   const fp = n => n == null ? "–" : n >= 1 ? n.toLocaleString("en-US", { maximumFractionDigits: 4 }) : n.toPrecision(4);
   const tag = k => <span className="inline-flex items-center gap-2"><span className="grid size-7 place-items-center overflow-hidden bg-zinc-100 text-xs font-bold">{ico(k)}</span>{k}{stats?.tokens[k]?.verified && <Ok />}</span>;
-  const pts = pool ? (pool.hist || []).map(([t, v]) => [t, sw.from === pool.a ? v : 1 / v]) : [];
+  const pts = pool ? (pool.hist || []).map(([t, v]) => [t, tr.asset === pool.a ? v : 1 / v]) : [];
   const change = pts.length > 1 ? (pts[pts.length - 1][1] / pts[0][1] - 1) * 100 : null;
   const worth = Object.entries(coins).reduce((s, [k, v]) => s + v * (px(k, quote) || 0), 0);
   const traded = [...new Set(pools.flatMap(x => [x.a, x.b]))];
+  const coinOpts = keys => keys.map(k => ({ value: k, label: <>{k}{stats?.tokens[k]?.verified && <Ok />}</>, icon: <span className="grid size-6 place-items-center overflow-hidden bg-zinc-100 text-xs font-bold">{ico(k)}</span> }));
+  const quoteToggle = <div role="group" aria-label="Show prices in" className="inline-flex bg-zinc-100 p-1 text-sm">
+    <span className="px-2 py-1 text-zinc-500">Prices in</span>
+    {["USDC", "USDT"].map(q => <button key={q} onClick={() => { setQuote(q); localStorage.setItem("bsn-quote", q); }} className={`px-3 py-1 ${quote === q ? "bg-white font-semibold shadow" : ""}`}>{q}</button>)}
+  </div>;
+  const pick = k => setTr({ ...tr, asset: k, pay: k === tr.pay ? (k === "USDT" ? "USDC" : "USDT") : tr.pay, amt: "" });
+  const buy = tr.side === "buy";
   const created = Object.keys(stats?.tokens || {}).length;
 
   return <MoodProvider model={model}><Toaster position="bottom-center" />{detail && <Detail data={detail} onClose={() => setDetail(null)} />}
@@ -262,12 +288,13 @@ export default function Home() {
           <div className="box p-6">
             <button className="flex items-center gap-2 text-zinc-500" onClick={() => setHide(!hide)}>Total balance {hide ? <EyeOff size={18} /> : <Eye size={18} />}</button>
             <p className="my-3 font-display text-5xl font-bold break-all">{hide ? "••••••" : num(coins.BSN)} <span className="text-2xl">BSN</span></p>
+            <p className="mb-3 text-zinc-500">Total worth ≈ {hide ? "••••" : fp(worth)} {quote}</p><div className="mb-3">{quoteToggle}</div>
             <button className="soft" disabled={busy} onClick={() => run(async () => { await api("faucet/" + wallet.address, { method: "POST" }); await refresh(); }, "1,000 BSN received")}>Claim faucet</button>
           </div>
-          {Object.keys(coins).length > 1 && <div className="box mt-4">{Object.entries(coins).filter(([k]) => k !== "BSN").map(([k, v]) => <Row key={k} onClick={() => coin(k)} icon={ico(k)} title={<>{k}{stats?.tokens[k]?.verified && <Ok />}</>} sub={stats?.tokens[k]?.name} right={hide ? "••••" : `${num(v)} ${k}`} />)}</div>}
+          <div className="box mt-4">{Object.entries(coins).map(([k, v]) => <Row key={k} onClick={() => coin(k)} icon={ico(k)} title={<>{k}{stats?.tokens[k]?.verified && <Ok />}</>} sub={stats?.tokens[k]?.name || "BISON"} right={hide ? "••••" : `${num(v)} ${k}`} note={hide ? "" : px(k, quote) == null ? "No price" : `≈ ${fp(v * px(k, quote))} ${quote}`} />)}</div>
           <div className="mt-6 flex gap-1 overflow-x-auto">{["Send", "Receive", "History", "Backup"].map(t => <button key={t} onClick={() => setWtab(t)} className={`px-4 py-3 ${t === wtab ? "bg-zinc-100 font-semibold" : "text-zinc-600"}`}>{t}</button>)}</div>
           <div className="mt-4">
-            {wtab === "Send" && <SendForm coins={coins} busy={busy} me={wallet.address} onSend={submit(async f => {
+            {wtab === "Send" && <SendForm opts={coinOpts} coins={coins} busy={busy} me={wallet.address} onSend={submit(async f => {
               const to = f.to.trim().toLowerCase();
               if (to === wallet.address) throw new Error("You can’t send coins to your own address");
               await send(wallet, "send", to, f.coin, Number(f.amount)); await refresh(); setWtab("History");
@@ -285,54 +312,45 @@ export default function Home() {
         </>)}
 
         {tab === "Market" && <>
-          <div className="mb-4 flex items-center justify-between">
-            <h1 className="font-display text-2xl font-bold">Market</h1>
-            <div role="group" aria-label="Show prices in" className="flex bg-zinc-100 p-1 text-sm">
-              <span className="px-2 py-1 text-zinc-500">Prices in</span>
-              {["USDC", "USDT"].map(q => <button key={q} onClick={() => { setQuote(q); localStorage.setItem("bsn-quote", q); }} className={`px-3 py-1 ${quote === q ? "bg-white font-semibold shadow" : ""}`}>{q}</button>)}
-            </div>
-          </div>
+          <div className="mb-4 flex flex-wrap items-center justify-between gap-3"><h1 className="font-display text-2xl font-bold">Market</h1>{quoteToggle}</div>
+          <div className="mb-4 flex gap-2 overflow-x-auto">{[...new Set(["BSN", ...traded])].map(k => <button key={k} onClick={() => pick(k)} className={`shrink-0 border px-3 py-2 ${k === tr.asset ? "border-bison bg-zinc-100" : "border-zinc-300"}`}>{tag(k)}</button>)}</div>
           <div className="box p-5">
-            <div className="flex flex-wrap items-center gap-2 font-display text-xl font-bold">{tag(sw.from)}<span className="text-zinc-400">/</span>{tag(sw.to)}</div>
-            <p className="mt-3 font-display text-4xl font-bold">{fp(px(sw.from, quote))} <span className="text-lg">{quote}</span></p>
+            <p className="text-zinc-500">{tr.asset} price</p>
+            <p className="font-display text-4xl font-bold">{fp(px(tr.asset, quote))} <span className="text-lg">{quote}</span></p>
             {change !== null && <p className={change >= 0 ? "text-green-600" : "text-red-600"}>{change >= 0 ? "▲" : "▼"} {Math.abs(change).toFixed(2)}% since the first trade</p>}
-            <Chart pts={pts} unit={sw.to} />
+            <Chart pts={pts} unit={tr.pay} />
           </div>
 
           <div className="box mt-4 p-5">
             {!wallet ? gate : <>
-              <p className="text-sm text-zinc-500">You pay · Balance {num(coins[sw.from] || 0)} {sw.from}</p>
-              <div className="grid grid-cols-[1fr_auto] gap-3">
-                <input type="number" min="1" step="1" placeholder="0" value={sw.amt} onChange={e => setSw({ ...sw, amt: e.target.value })} />
-                <select value={sw.from} onChange={e => setSw({ ...sw, from: e.target.value })}>{all.map(k => <option key={k}>{k}</option>)}</select>
+              <div className="mb-4 grid grid-cols-2 gap-2">
+                <button onClick={() => setTr({ ...tr, side: "buy", amt: "" })} className={`py-3 font-semibold ${buy ? "bg-green-600 text-white" : "bg-zinc-100"}`}>Buy</button>
+                <button onClick={() => setTr({ ...tr, side: "sell", amt: "" })} className={`py-3 font-semibold ${!buy ? "bg-red-600 text-white" : "bg-zinc-100"}`}>Sell</button>
               </div>
-              <div className="mb-3 flex justify-between">
-                <button className="underline" onClick={() => setSw({ ...sw, amt: String(coins[sw.from] || 0) })}>Max</button>
-                <button className="underline" onClick={() => setSw({ from: sw.to, to: sw.from, amt: "" })}>⇅ Flip</button>
+              <label className="text-sm text-zinc-500">{buy ? "Pay with" : "Receive in"}</label>
+              <Pick value={tr.pay} onChange={v => setTr({ ...tr, pay: v, amt: "" })} options={coinOpts(all.filter(k => k !== tr.asset))} />
+              <label className="text-sm text-zinc-500">{buy ? `Amount to pay · Balance ${num(coins[tr.pay] || 0)} ${tr.pay}` : `Amount to sell · Balance ${num(coins[tr.asset] || 0)} ${tr.asset}`}</label>
+              <input type="number" min="1" step="1" placeholder="0" value={tr.amt} onChange={e => setTr({ ...tr, amt: e.target.value })} />
+              <button className="mb-3 underline" onClick={() => setTr({ ...tr, amt: String(coins[sw.from] || 0) })}>Max</button>
+              <div className="mb-3 bg-zinc-50 p-4">
+                <p className="text-sm text-zinc-500">You {buy ? "receive" : "get"}</p>
+                <p className="font-display text-2xl font-bold">{est !== null ? `≈ ${num(est)} ${sw.to}` : "–"}</p>
+                {est !== null && <p className="text-sm text-zinc-500">Worth about {fp(est * (px(sw.to, quote) || 0))} {quote} · 0.3% fee · 1% slippage limit</p>}
               </div>
-              <p className="text-sm text-zinc-500">You receive</p>
-              <div className="grid grid-cols-[1fr_auto] gap-3">
-                <div className="mb-3 border border-zinc-300 bg-zinc-50 p-3">{est !== null ? `≈ ${num(est)}` : "–"}</div>
-                <select value={sw.to} onChange={e => setSw({ ...sw, to: e.target.value })}>{all.map(k => <option key={k}>{k}</option>)}</select>
-              </div>
-              {est !== null && <p className="mb-3 text-sm text-zinc-500">Worth about {fp(est * (px(sw.to, quote) || 0))} {quote} · 0.3% fee · 1% slippage limit</p>}
-              {sw.amt && !pool && <p className="mb-3 text-red-600">No pool for this pair yet.</p>}
-              <button className="btn w-full" disabled={busy || !est || sw.from === sw.to} onClick={() => run(async () => { await send(wallet, "swap", `${sw.to}:${Math.floor(est * 0.99)}`, sw.from, amtIn); await refresh(); setSw({ ...sw, amt: "" }); }, "Swapped")}>Swap (fee 1 BSN)</button>
+              {sw.amt && !pool && <p className="mb-3 text-red-600">No market for {tr.asset} and {tr.pay} yet.</p>}
+              <button className={`w-full px-4 py-3 font-semibold text-white disabled:opacity-50 ${buy ? "bg-green-600" : "bg-red-600"}`} disabled={busy || !est} onClick={() => run(async () => { await send(wallet, "swap", `${sw.to}:${Math.floor(est * 0.99)}`, sw.from, amtIn); await refresh(); setTr({ ...tr, amt: "" }); }, buy ? "Purchase complete" : "Sale complete")}>{buy ? "Buy" : "Sell"} {tr.asset} (fee 1 BSN)</button>
             </>}
           </div>
 
           <Head title="Markets" />
-          {traded.length ? <div className="box">{traded.map(k => <Row key={k} onClick={() => setSw({ from: k, to: k === "USDT" ? "USDC" : "USDT", amt: "" })} icon={ico(k)} title={<>{k}{stats?.tokens[k]?.verified && <Ok />}</>} sub={stats?.tokens[k]?.name || "BISON"} right={`${fp(px(k, quote))} ${quote}`} note={`Liquidity ${fp(pools.filter(x => x.a === k || x.b === k).reduce((s, x) => s + 2 * (k === x.a ? x.ra : x.rb) * (px(k, quote) || 0), 0))} ${quote}`} />)}</div> : <p>No markets yet. Add the first liquidity below.</p>}
+          {traded.length ? <div className="box">{traded.map(k => <Row key={k} onClick={() => pick(k)} icon={ico(k)} title={<>{k}{stats?.tokens[k]?.verified && <Ok />}</>} sub={stats?.tokens[k]?.name || "BISON"} right={`${fp(px(k, quote))} ${quote}`} note={`Liquidity ${fp(pools.filter(x => x.a === k || x.b === k).reduce((s, x) => s + 2 * (k === x.a ? x.ra : x.rb) * (px(k, quote) || 0), 0))} ${quote}`} />)}</div> : <p>No markets yet. Add the first liquidity below.</p>}
 
           {wallet && <>
-            <Head title="Your portfolio" />
-            <div className="box p-5"><p className="text-sm text-zinc-500">Total worth</p><p className="font-display text-3xl font-bold">≈ {fp(worth)} {quote}</p></div>
-            <div className="box mt-3">{Object.entries(coins).map(([k, v]) => <Row key={k} onClick={() => setSw({ from: k, to: k === "USDT" ? "USDC" : "USDT", amt: "" })} icon={ico(k)} title={<>{k}{stats?.tokens[k]?.verified && <Ok />}</>} sub={`${fp(px(k, quote))} ${quote}`} right={`${num(v)} ${k}`} note={px(k, quote) == null ? "No price" : `≈ ${fp(v * px(k, quote))} ${quote}`} />)}</div>
             <Head title="Add liquidity" />
             <form onSubmit={submit(async f => { await send(wallet, "addliq", `${f.b}:${Number(f.y)}`, f.a, Number(f.x)); await refresh(); }, "Liquidity added")}>
               <div className="grid grid-cols-2 gap-3">
-                <select name="a" defaultValue="USDC">{all.map(k => <option key={k}>{k}</option>)}</select>
-                <select name="b" defaultValue="USDT">{all.map(k => <option key={k}>{k}</option>)}</select>
+                <Pick name="a" defaultValue="USDC" options={coinOpts(all)} />
+                <Pick name="b" defaultValue="USDT" options={coinOpts(all)} />
               </div>
               <div className="grid grid-cols-2 gap-3"><input name="x" type="number" min="1" step="1" placeholder="Amount of first coin" required /><input name="y" type="number" min="1" step="1" placeholder="Amount of second coin" required /></div>
               <p className="mb-3 text-sm text-zinc-500">Every pool includes USDT. The first deposit sets the price, and later deposits are matched to the pool ratio.</p>
@@ -356,7 +374,7 @@ export default function Home() {
             {Object.entries(stats?.tokens || {}).some(([, t]) => t.creator === wallet.address) && <>
               <Head title="Change a coin logo" />
               <form onSubmit={submit(async f => { await send(wallet, "logo", await logoHex(f.logo), f.coin, 1); await refresh(); }, "Logo updated")}>
-                <select name="coin">{Object.entries(stats.tokens).filter(([, t]) => t.creator === wallet.address).map(([k]) => <option key={k}>{k}</option>)}</select>
+                <Pick name="coin" options={coinOpts(Object.entries(stats.tokens).filter(([, t]) => t.creator === wallet.address).map(([k]) => k))} />
                 <input name="logo" type="file" accept="image/*" required /><button className="soft w-full" disabled={busy}>Set logo (5 BSN)</button></form></>}
         </>}
           {ptab === "Contracts" && <>
@@ -369,7 +387,7 @@ export default function Home() {
             <Head title="Contracts" />
             {contracts.length ? <div className="box">{contracts.map(c => <Row key={c.address} onClick={() => setDetail({ title: "Contract", fields: [["Address", c.address], ["Creator", c.creator], ["Size", `${c.size} bytes`], ["Storage", JSON.stringify(c.state)]] })} icon="W" title={short(c.address)} sub={c.creator} />)}</div> : <p>No contracts yet.</p>}
             {contracts.length > 0 && <><Head title="Call a contract" /><form>
-              <select name="addr">{contracts.map(c => <option key={c.address} value={c.address}>{short(c.address)}</option>)}</select>
+              <Pick name="addr" options={contracts.map(c => ({ value: c.address, label: short(c.address), icon: <span className="grid size-6 place-items-center bg-zinc-100 text-xs font-bold">W</span> }))} />
               <input name="fn" placeholder="Function name, e.g. inc" required /><input name="arg" type="number" step="1" placeholder="Number" required />
               <div className="grid grid-cols-2 gap-3">
                 {[["Call (2 BSN)", true], ["Read (free)", false]].map(([label, write]) => <button key={label} type="button" className={write ? "btn" : "soft"} disabled={busy} onClick={e => {
