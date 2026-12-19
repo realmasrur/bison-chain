@@ -81,6 +81,28 @@ function Head({ title, onAll }) {
   return <div className="mt-8 mb-3 flex justify-between"><h2 className="font-display text-xl font-bold">{title}</h2>{onAll && <button onClick={onAll}>View all →</button>}</div>;
 }
 
+function Chart({ pts, unit }) {
+  const [h, setH] = useState(null);
+  if (pts.length < 2) return <div className="mt-4 grid h-48 place-items-center bg-zinc-50 text-zinc-500">The chart appears after the first trades</div>;
+  const W = 600, H = 200, ys = pts.map(q => q[1]), lo = Math.min(...ys), hi = Math.max(...ys);
+  const pad = (hi - lo || hi * 0.01 || 1) * 0.15, min = lo - pad, max = hi + pad;
+  const X = i => (i / (pts.length - 1)) * W, Y = v => H - ((v - min) / (max - min)) * H;
+  const line = pts.map((q, i) => `${i ? "L" : "M"}${X(i).toFixed(1)} ${Y(q[1]).toFixed(1)}`).join(" ");
+  const up = ys[ys.length - 1] >= ys[0], col = up ? "#16a34a" : "#dc2626", i = h ?? pts.length - 1;
+  return <div className="mt-4">
+    <svg viewBox={`0 0 ${W} ${H}`} className="h-52 w-full touch-none" role="img" aria-label="Price chart"
+      onPointerMove={e => { const r = e.currentTarget.getBoundingClientRect(); setH(Math.max(0, Math.min(pts.length - 1, Math.round(((e.clientX - r.left) / r.width) * (pts.length - 1))))); }} onPointerLeave={() => setH(null)}>
+      <defs><linearGradient id="fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stopColor={col} stopOpacity=".25" /><stop offset="1" stopColor={col} stopOpacity="0" /></linearGradient></defs>
+      {[0.25, 0.5, 0.75].map(g => <line key={g} x1="0" x2={W} y1={H * g} y2={H * g} stroke="#e4e4e7" strokeDasharray="4 4" />)}
+      <path d={`${line} L${W} ${H} L0 ${H} Z`} fill="url(#fill)" />
+      <path d={line} fill="none" stroke={col} strokeWidth="2.5" vectorEffect="non-scaling-stroke" />
+      <line x1={X(i)} x2={X(i)} y1="0" y2={H} stroke="#a1a1aa" />
+      <circle cx={X(i)} cy={Y(pts[i][1])} r="5" fill={col} />
+    </svg>
+    <p className="flex justify-between text-sm text-zinc-500"><span>{new Date(pts[i][0] * 1000).toLocaleString()}</span><span className="font-semibold text-ink">{pts[i][1] >= 1 ? pts[i][1].toLocaleString("en-US", { maximumFractionDigits: 4 }) : pts[i][1].toPrecision(4)} {unit}</span></p>
+  </div>;
+}
+
 function Gate({ vault, run, onOpen }) {
   const legacy = localStorage.getItem("bsn");
   const [mode, setMode] = useState(vault ? "unlock" : legacy ? "legacy" : "start");
@@ -141,6 +163,7 @@ export default function Home() {
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [detail, setDetail] = useState(null);
+  const [quote, setQuote] = useState("USDT");
   const [pools, setPools] = useState([]);
   const [sw, setSw] = useState({ from: "USDC", to: "USDT", amt: "" });
   const [ptab, setPtab] = useState("Coin");
@@ -158,7 +181,7 @@ export default function Home() {
     setBusy(false);
   }
   const use = async d => { const w = await open(d.seed); setData(d); setWallet(w); setVault(true); await refresh(w); };
-  useEffect(() => { setVault(hasVault()); run(() => refresh(null)); }, []);
+  useEffect(() => { setVault(hasVault()); setQuote(localStorage.getItem("bsn-quote") || "USDT"); run(() => refresh(null)); }, []);
 
   const submit = (fn, done) => e => {
     e.preventDefault();
@@ -180,6 +203,19 @@ export default function Home() {
   const amtIn = Number(sw.amt);
   let est = null;
   if (pool && amtIn > 0) { const [i, o] = sw.from === pool.a ? [pool.ra, pool.rb] : [pool.rb, pool.ra]; est = Math.floor(amtIn * 997 * o / (i * 1000 + amtIn * 997)); }
+  const px = (s, q) => {
+    if (s === q) return 1;
+    const pl = pools.find(x => x.key === [s, q].sort().join("/"));
+    if (pl && pl.ra && pl.rb) return s === pl.a ? pl.rb / pl.ra : pl.ra / pl.rb;
+    if (q !== "USDT") { const a = px(s, "USDT"), b = px(q, "USDT"); return a && b ? a / b : null; }
+    return null;
+  };
+  const fp = n => n == null ? "–" : n >= 1 ? n.toLocaleString("en-US", { maximumFractionDigits: 4 }) : n.toPrecision(4);
+  const tag = k => <span className="inline-flex items-center gap-2"><span className="grid size-7 place-items-center overflow-hidden bg-zinc-100 text-xs font-bold">{ico(k)}</span>{k}{stats?.tokens[k]?.verified && <Ok />}</span>;
+  const pts = pool ? (pool.hist || []).map(([t, v]) => [t, sw.from === pool.a ? v : 1 / v]) : [];
+  const change = pts.length > 1 ? (pts[pts.length - 1][1] / pts[0][1] - 1) * 100 : null;
+  const worth = Object.entries(coins).reduce((s, [k, v]) => s + v * (px(k, quote) || 0), 0);
+  const traded = [...new Set(pools.flatMap(x => [x.a, x.b]))];
   const created = Object.keys(stats?.tokens || {}).length;
 
   return <MoodProvider model={model}><Toaster position="bottom-center" />{detail && <Detail data={detail} onClose={() => setDetail(null)} />}
@@ -249,18 +285,49 @@ export default function Home() {
         </>)}
 
         {tab === "Market" && <>
-          <p className="mb-4 text-zinc-600">Trade and add liquidity. Every pool is paired with USDT, trades pay a 0.3% fee to liquidity providers, and each action costs 1 BSN.</p>
-          {pools.length ? <div className="box">{pools.map(q => <Row key={q.key} icon="⇄" title={<>{q.a} / {q.b}</>} sub={`${num(q.ra)} ${q.a} · ${num(q.rb)} ${q.b}`} right={`1 ${q.a} = ${(q.rb / q.ra).toFixed(4)} ${q.b}`} note={wallet && q.lp[wallet.address] ? `Your share ${(100 * q.lp[wallet.address] / q.total).toFixed(2)}%` : ""} />)}</div> : <p>No pools yet. Add the first liquidity below.</p>}
-          {!wallet ? <div className="mt-6">{gate}</div> : <>
-            <Head title="Swap" />
-            <div className="grid grid-cols-2 gap-3">
-              <select value={sw.from} onChange={e => setSw({ ...sw, from: e.target.value })}>{all.map(k => <option key={k}>{k}</option>)}</select>
-              <select value={sw.to} onChange={e => setSw({ ...sw, to: e.target.value })}>{all.map(k => <option key={k}>{k}</option>)}</select>
+          <div className="mb-4 flex items-center justify-between">
+            <h1 className="font-display text-2xl font-bold">Market</h1>
+            <div role="group" aria-label="Show prices in" className="flex bg-zinc-100 p-1 text-sm">
+              <span className="px-2 py-1 text-zinc-500">Prices in</span>
+              {["USDC", "USDT"].map(q => <button key={q} onClick={() => { setQuote(q); localStorage.setItem("bsn-quote", q); }} className={`px-3 py-1 ${quote === q ? "bg-white font-semibold shadow" : ""}`}>{q}</button>)}
             </div>
-            <input type="number" min="1" step="1" placeholder={`Amount of ${sw.from} to sell`} value={sw.amt} onChange={e => setSw({ ...sw, amt: e.target.value })} />
-            {est !== null && <p className="mb-3">You get about {num(est)} {sw.to}</p>}
-            {sw.amt && !pool && <p className="mb-3 text-red-600">No pool for this pair.</p>}
-            <button className="btn w-full" disabled={busy || !est || sw.from === sw.to} onClick={() => run(async () => { await send(wallet, "swap", `${sw.to}:${Math.floor(est * 0.99)}`, sw.from, amtIn); await refresh(); setSw({ ...sw, amt: "" }); }, "Swapped")}>Swap (fee 1 BSN)</button>
+          </div>
+          <div className="box p-5">
+            <div className="flex flex-wrap items-center gap-2 font-display text-xl font-bold">{tag(sw.from)}<span className="text-zinc-400">/</span>{tag(sw.to)}</div>
+            <p className="mt-3 font-display text-4xl font-bold">{fp(px(sw.from, quote))} <span className="text-lg">{quote}</span></p>
+            {change !== null && <p className={change >= 0 ? "text-green-600" : "text-red-600"}>{change >= 0 ? "▲" : "▼"} {Math.abs(change).toFixed(2)}% since the first trade</p>}
+            <Chart pts={pts} unit={sw.to} />
+          </div>
+
+          <div className="box mt-4 p-5">
+            {!wallet ? gate : <>
+              <p className="text-sm text-zinc-500">You pay · Balance {num(coins[sw.from] || 0)} {sw.from}</p>
+              <div className="grid grid-cols-[1fr_auto] gap-3">
+                <input type="number" min="1" step="1" placeholder="0" value={sw.amt} onChange={e => setSw({ ...sw, amt: e.target.value })} />
+                <select value={sw.from} onChange={e => setSw({ ...sw, from: e.target.value })}>{all.map(k => <option key={k}>{k}</option>)}</select>
+              </div>
+              <div className="mb-3 flex justify-between">
+                <button className="underline" onClick={() => setSw({ ...sw, amt: String(coins[sw.from] || 0) })}>Max</button>
+                <button className="underline" onClick={() => setSw({ from: sw.to, to: sw.from, amt: "" })}>⇅ Flip</button>
+              </div>
+              <p className="text-sm text-zinc-500">You receive</p>
+              <div className="grid grid-cols-[1fr_auto] gap-3">
+                <div className="mb-3 border border-zinc-300 bg-zinc-50 p-3">{est !== null ? `≈ ${num(est)}` : "–"}</div>
+                <select value={sw.to} onChange={e => setSw({ ...sw, to: e.target.value })}>{all.map(k => <option key={k}>{k}</option>)}</select>
+              </div>
+              {est !== null && <p className="mb-3 text-sm text-zinc-500">Worth about {fp(est * (px(sw.to, quote) || 0))} {quote} · 0.3% fee · 1% slippage limit</p>}
+              {sw.amt && !pool && <p className="mb-3 text-red-600">No pool for this pair yet.</p>}
+              <button className="btn w-full" disabled={busy || !est || sw.from === sw.to} onClick={() => run(async () => { await send(wallet, "swap", `${sw.to}:${Math.floor(est * 0.99)}`, sw.from, amtIn); await refresh(); setSw({ ...sw, amt: "" }); }, "Swapped")}>Swap (fee 1 BSN)</button>
+            </>}
+          </div>
+
+          <Head title="Markets" />
+          {traded.length ? <div className="box">{traded.map(k => <Row key={k} onClick={() => setSw({ from: k, to: k === "USDT" ? "USDC" : "USDT", amt: "" })} icon={ico(k)} title={<>{k}{stats?.tokens[k]?.verified && <Ok />}</>} sub={stats?.tokens[k]?.name || "BISON"} right={`${fp(px(k, quote))} ${quote}`} note={`Liquidity ${fp(pools.filter(x => x.a === k || x.b === k).reduce((s, x) => s + 2 * (k === x.a ? x.ra : x.rb) * (px(k, quote) || 0), 0))} ${quote}`} />)}</div> : <p>No markets yet. Add the first liquidity below.</p>}
+
+          {wallet && <>
+            <Head title="Your portfolio" />
+            <div className="box p-5"><p className="text-sm text-zinc-500">Total worth</p><p className="font-display text-3xl font-bold">≈ {fp(worth)} {quote}</p></div>
+            <div className="box mt-3">{Object.entries(coins).map(([k, v]) => <Row key={k} onClick={() => setSw({ from: k, to: k === "USDT" ? "USDC" : "USDT", amt: "" })} icon={ico(k)} title={<>{k}{stats?.tokens[k]?.verified && <Ok />}</>} sub={`${fp(px(k, quote))} ${quote}`} right={`${num(v)} ${k}`} note={px(k, quote) == null ? "No price" : `≈ ${fp(v * px(k, quote))} ${quote}`} />)}</div>
             <Head title="Add liquidity" />
             <form onSubmit={submit(async f => { await send(wallet, "addliq", `${f.b}:${Number(f.y)}`, f.a, Number(f.x)); await refresh(); }, "Liquidity added")}>
               <div className="grid grid-cols-2 gap-3">
@@ -268,11 +335,11 @@ export default function Home() {
                 <select name="b" defaultValue="USDT">{all.map(k => <option key={k}>{k}</option>)}</select>
               </div>
               <div className="grid grid-cols-2 gap-3"><input name="x" type="number" min="1" step="1" placeholder="Amount of first coin" required /><input name="y" type="number" min="1" step="1" placeholder="Amount of second coin" required /></div>
-              <p className="mb-3 text-sm text-zinc-500">The first deposit sets the price. Later deposits are matched to the pool ratio, and any extra stays in your wallet.</p>
+              <p className="mb-3 text-sm text-zinc-500">Every pool includes USDT. The first deposit sets the price, and later deposits are matched to the pool ratio.</p>
               <button className="btn w-full" disabled={busy}>Add liquidity (fee 1 BSN)</button></form>
-            {pools.filter(q => q.lp[wallet.address]).map(q => <div key={q.key} className="box mt-3 flex items-center justify-between p-4">
-              <span>{q.a} / {q.b} · {(100 * q.lp[wallet.address] / q.total).toFixed(2)}% of pool</span>
-              <button className="soft" disabled={busy} onClick={() => run(async () => { await send(wallet, "rmliq", q.b, q.a, q.lp[wallet.address]); await refresh(); }, "Liquidity removed")}>Remove all</button></div>)}
+            {pools.filter(x => x.lp[wallet.address]).map(x => { const sh = x.lp[wallet.address] / x.total; return <div key={x.key} className="box mt-3 flex items-center justify-between gap-3 p-4">
+              <span>{x.a} / {x.b}<br /><span className="text-sm text-zinc-500">{(100 * sh).toFixed(2)}% of pool · ≈ {fp(sh * (x.ra * (px(x.a, quote) || 0) + x.rb * (px(x.b, quote) || 0)))} {quote}</span></span>
+              <button className="soft" disabled={busy} onClick={() => run(async () => { await send(wallet, "rmliq", x.b, x.a, x.lp[wallet.address]); await refresh(); }, "Liquidity removed")}>Remove all</button></div>; })}
           </>}
         </>}
 
