@@ -14,6 +14,9 @@ const DRIP: u64 = 1000;
 const DEPLOY_FEE: u64 = 50;
 const CALL_FEE: u64 = 2;
 const LOGO_FEE: u64 = 5;
+const MARKET_FEE: u64 = 1;
+const VERIFIED: &str = "bsn1jt4jj8qha0lmv00m2t2ew95aqt6ln3se62vpl2";
+const USDT_ADDR: &str = "bsnc1e2gqd0flkq7n2hdwalunkf97jzh65m3ucxeysh";
 const KEEP: usize = 2000;
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -61,7 +64,14 @@ fn exec(code: &[u8], state: &mut BTreeMap<u64, i64>, caller: i64, func: &str, ar
 }
 
 #[derive(Serialize, Deserialize, Default)]
+struct Pool { a: String, b: String, ra: u64, rb: u64, total: u64, lp: BTreeMap<String, u64> }
+fn pair(a: &str, b: &str) -> (String, String) { if a < b { (a.into(), b.into()) } else { (b.into(), a.into()) } }
+fn isqrt(n: u128) -> u128 { if n < 2 { return n; } let (mut x, mut y) = (n, (n + 1) / 2); while y < x { x = y; y = (x + n / x) / 2; } x }
+
+#[derive(Serialize, Deserialize, Default)]
 struct Chain {
+    #[serde(default)]
+    pools: BTreeMap<String, Pool>,
     #[serde(default)]
     contracts: BTreeMap<String, Contract>,
     blocks: VecDeque<Block>,
@@ -87,6 +97,11 @@ fn coin_address(symbol: &str) -> String {
 fn valid(a: &str) -> bool { a == a.to_ascii_lowercase() && matches!(bech32::decode(a), Ok((h, d, _)) if h == "bsn" && d.len() == 32) }
 
 impl Chain {
+    fn can_pay(&self, from: &str, items: &[(&str, u64)]) -> bool {
+        let mut need: BTreeMap<&str, u64> = BTreeMap::new();
+        for (s, n) in items { *need.entry(*s).or_default() += n; }
+        need.iter().all(|(s, n)| self.get(from, s) >= *n)
+    }
     fn get(&self, a: &str, t: &str) -> u64 { *self.bal.get(a).and_then(|m| m.get(t)).unwrap_or(&0) }
     fn add(&mut self, a: &str, t: &str, n: u64) { *self.bal.entry(a.into()).or_default().entry(t.into()).or_default() += n; }
     fn sub(&mut self, a: &str, t: &str, n: u64) { *self.bal.entry(a.into()).or_default().entry(t.into()).or_default() -= n; }
@@ -168,6 +183,62 @@ impl Chain {
                 self.add(POOL, "BSN", LOGO_FEE);
                 tx.to = format!("{} bytes", tx.to.len() / 2);
             }
+            "addliq" => {
+                let (bs, ys) = tx.to.split_once(':').ok_or("bad pair")?;
+                let ay: u64 = ys.parse().map_err(|_| "bad amount")?;
+                let (a, b) = (tx.token.clone(), bs.to_string());
+                let known = |s: &str| s == "BSN" || self.tokens.contains_key(s);
+                if a == b || !known(&a) || !known(&b) { return Err("unknown coin pair"); }
+                if coin_address(&a) != USDT_ADDR && coin_address(&b) != USDT_ADDR { return Err("every pool must include USDT"); }
+                let (x, y) = pair(&a, &b);
+                let (ax, ay) = if a < b { (tx.amount, ay) } else { (ay, tx.amount) };
+                let key = format!("{x}/{y}");
+                let (ra, rb, total) = self.pools.get(&key).map(|p| (p.ra, p.rb, p.total)).unwrap_or((0, 0, 0));
+                let (ux, uy, mint) = if total == 0 { (ax, ay, isqrt(ax as u128 * ay as u128) as u64) } else {
+                    let opt = (ax as u128 * rb as u128 / ra as u128) as u64;
+                    let (ux, uy) = if opt <= ay { (ax, opt) } else { ((ay as u128 * ra as u128 / rb as u128) as u64, ay) };
+                    (ux, uy, (ux as u128 * total as u128 / ra as u128) as u64)
+                };
+                if mint == 0 || ux == 0 || uy == 0 { return Err("amounts too small"); }
+                if !self.can_pay(&from, &[(&x, ux), (&y, uy), ("BSN", MARKET_FEE)]) { return Err("not enough balance (fee 1 BSN)"); }
+                self.sub(&from, &x, ux); self.sub(&from, &y, uy);
+                self.sub(&from, "BSN", MARKET_FEE); self.add(POOL, "BSN", MARKET_FEE);
+                let p = self.pools.entry(key).or_insert_with(|| Pool { a: x.clone(), b: y.clone(), ..Default::default() });
+                p.ra += ux; p.rb += uy; p.total += mint;
+                *p.lp.entry(from.clone()).or_default() += mint;
+            }
+            "rmliq" => {
+                let (x, y) = pair(&tx.token, &tx.to);
+                let key = format!("{x}/{y}");
+                let (ra, rb, total, mine) = self.pools.get(&key).map(|p| (p.ra, p.rb, p.total, *p.lp.get(&from).unwrap_or(&0))).ok_or("no pool for this pair")?;
+                if tx.amount > mine { return Err("you don't own that much liquidity"); }
+                let (ox, oy) = ((ra as u128 * tx.amount as u128 / total as u128) as u64, (rb as u128 * tx.amount as u128 / total as u128) as u64);
+                if !self.can_pay(&from, &[("BSN", MARKET_FEE)]) { return Err("not enough BSN for the 1 BSN fee"); }
+                self.sub(&from, "BSN", MARKET_FEE); self.add(POOL, "BSN", MARKET_FEE);
+                self.add(&from, &x, ox); self.add(&from, &y, oy);
+                let p = self.pools.get_mut(&key).unwrap();
+                p.ra -= ox; p.rb -= oy; p.total -= tx.amount;
+                *p.lp.get_mut(&from).unwrap() -= tx.amount;
+            }
+            "swap" => {
+                let (os, ms) = tx.to.split_once(':').ok_or("bad swap")?;
+                let min_out: u64 = ms.parse().map_err(|_| "bad minimum")?;
+                let (inn, outc) = (tx.token.clone(), os.to_string());
+                let (x, y) = pair(&inn, &outc);
+                let key = format!("{x}/{y}");
+                let p = self.pools.get(&key).filter(|p| p.total > 0).ok_or("no pool for this pair")?;
+                let (rin, rout) = if inn == p.a { (p.ra, p.rb) } else { (p.rb, p.ra) };
+                let amt = tx.amount as u128;
+                let out = (amt * 997 * rout as u128 / (rin as u128 * 1000 + amt * 997)) as u64;
+                if out == 0 || out >= rout { return Err("swap too small or too large for this pool"); }
+                if out < min_out { return Err("price moved: output below your minimum"); }
+                if !self.can_pay(&from, &[(&inn, tx.amount), ("BSN", MARKET_FEE)]) { return Err("not enough balance (fee 1 BSN)"); }
+                self.sub(&from, &inn, tx.amount);
+                self.sub(&from, "BSN", MARKET_FEE); self.add(POOL, "BSN", MARKET_FEE);
+                self.add(&from, &outc, out);
+                let p = self.pools.get_mut(&key).unwrap();
+                if inn == p.a { p.ra += tx.amount; p.rb -= out; } else { p.rb += tx.amount; p.ra -= out; }
+            }
             _ => return Err("unknown transaction"),
         }
         *self.nonces.entry(from.clone()).or_default() += 1;
@@ -180,7 +251,7 @@ impl Chain {
 async fn stats(State(db): State<Db>) -> Json<Value> {
     let c = db.lock().unwrap();
     let tokens: BTreeMap<_, _> = c.tokens.iter().map(|(k, t)| (k.clone(),
-        json!({"name": t.name, "supply": t.supply, "creator": t.creator, "address": coin_address(k), "logo": t.logo.len()}))).collect();
+        json!({"name": t.name, "supply": t.supply, "creator": t.creator, "address": coin_address(k), "logo": t.logo.len(), "verified": t.creator == VERIFIED}))).collect();
     Json(json!({"height": c.blocks.back().map(|b| b.height), "pool": c.get(POOL, "BSN"), "tokens": tokens,
         "blocks": c.blocks.iter().rev().take(20).collect::<Vec<_>>()}))
 }
@@ -211,6 +282,10 @@ async fn logo(State(db): State<Db>, Path(s): Path<String>) -> impl IntoResponse 
         }
         None => axum::http::StatusCode::NOT_FOUND.into_response(),
     }
+}
+async fn pools(State(db): State<Db>) -> Json<Value> {
+    let c = db.lock().unwrap();
+    Json(json!(c.pools.iter().map(|(k, p)| json!({"key": k, "a": p.a, "b": p.b, "ra": p.ra, "rb": p.rb, "total": p.total, "lp": p.lp})).collect::<Vec<_>>()))
 }
 async fn addr(Path(pk): Path<String>) -> Res { address(&pk).map(|a| Json(json!({"address": a}))).ok_or(bad("bad key")) }
 async fn faucet(State(db): State<Db>, Path(a): Path<String>) -> Res {
@@ -248,6 +323,7 @@ async fn main() {
         .route("/api/faucet/:a", post(faucet))
         .route("/api/tx", post(submit))
         .route("/api/logo/:s", get(logo))
+        .route("/api/pools", get(pools))
         .route("/api/contracts", get(contracts))
         .route("/api/view/:a/:f/:x", get(view))
         .with_state(Arc::new(Mutex::new(chain)));
