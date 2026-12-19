@@ -77,8 +77,8 @@ const txDetail = b => {
   return { title: "Transaction", fields: [
     ["Type", t ? (made ? "Create coin" : "Send") : b.from === "genesis" ? "Genesis" : "Faucet claim"],
     ["Hash", b.hash], ["Block", b.height], ["Time", new Date(b.time * 1000).toLocaleString()],
-    ...(t ? [["From", b.from], made ? ["Coin name", t.to] : t.kind === "deploy" ? ["Contract size", t.to] : ["To", t.to], [made ? "Supply" : "Amount", `${num(t.amount)} ${t.token}`], ["Fee", t.kind === "deploy" ? "50 BSN" : t.kind === "call" ? "2 BSN" : t.kind === "logo" ? "5 BSN" : made ? "40 BSN" : "1 BSN"], ["Nonce", t.nonce], ["Signature", t.sig]]
-      : b.from === "genesis" ? [] : [["To", b.from], ["Amount", "1,000 BSN"]]),
+    ...(t ? [["From", b.from], made ? ["Coin name", t.to] : t.kind === "deploy" ? ["Contract size", t.to] : ["To", t.to], [made ? "Supply" : "Amount", `${num(t.amount)} ${t.token}`], ["Fee", ["addliq", "rmliq", "swap"].includes(t.kind) ? "0.1 BSN" : "1 BSN"], ["Nonce", t.nonce], ["Signature", t.sig]]
+      : b.from === "genesis" ? [] : [["To", b.from], ["Amount", "1 BSN"]]),
     ["Previous hash", b.prev]] };
 };
 
@@ -89,7 +89,7 @@ function Activity({ blocks, me, onPick }) {
     const got = t ? !made && t.to === me && b.from !== me : b.from !== "genesis";
     const cx = ["deploy", "call", "logo", "addliq", "rmliq", "swap"].includes(t?.kind);
     const title = !t ? (got ? "Faucet claim" : "Genesis") : cx ? ({ deploy: "Deployed contract", call: "Called contract", logo: "Set coin logo", addliq: "Added liquidity", rmliq: "Removed liquidity", swap: "Swap" })[t.kind] : made ? "Created coin" : got ? "Received" : "Sent";
-    const amount = !t ? (got ? "+1,000 BSN" : "") : cx ? ({ deploy: "Contract", call: `${t.token}(${t.amount})`, logo: t.token, addliq: `${num(t.amount)} ${t.token}`, rmliq: `${num(t.amount)} shares`, swap: `${num(t.amount)} ${t.token}` })[t.kind] : `${made || got ? "+" : "−"}${num(t.amount)} ${t.token}`;
+    const amount = !t ? (got ? "+1 BSN" : "") : cx ? ({ deploy: "Contract", call: `${t.token}(${t.amount})`, logo: t.token, addliq: `${num(t.amount)} ${t.token}`, rmliq: `${num(t.amount)} shares`, swap: `${num(t.amount)} ${t.token}` })[t.kind] : `${made || got ? "+" : "−"}${num(t.amount)} ${t.token}`;
     const who = t && !made && !cx ? short(got ? b.from : t.to) : `Block ${b.height}`;
     return <Row key={b.height} onClick={() => onPick(txDetail(b))} icon={got || made ? <ArrowDownLeft size={20} /> : <ArrowUpRight size={20} />} title={title} sub={who} right={amount} green={got} note={new Date(b.time * 1000).toLocaleDateString()} />;
   })}</div>;
@@ -289,7 +289,7 @@ export default function Home() {
             <button className="flex items-center gap-2 text-zinc-500" onClick={() => setHide(!hide)}>Total balance {hide ? <EyeOff size={18} /> : <Eye size={18} />}</button>
             <p className="my-3 font-display text-5xl font-bold break-all">{hide ? "••••••" : num(coins.BSN)} <span className="text-2xl">BSN</span></p>
             <p className="mb-3 text-zinc-500">Total worth ≈ {hide ? "••••" : fp(worth)} {quote}</p><div className="mb-3">{quoteToggle}</div>
-            <button className="soft" disabled={busy} onClick={() => run(async () => { await api("faucet/" + wallet.address, { method: "POST" }); await refresh(); }, "1,000 BSN received")}>Claim faucet</button>
+            <button className="soft" disabled={busy} onClick={() => run(async () => { await api("faucet/" + wallet.address, { method: "POST" }); await refresh(); }, "1 BSN received")}>Claim daily 1 BSN</button>
           </div>
           <div className="box mt-4">{Object.entries(coins).map(([k, v]) => <Row key={k} onClick={() => coin(k)} icon={ico(k)} title={<>{k}{stats?.tokens[k]?.verified && <Ok />}</>} sub={stats?.tokens[k]?.name || "BISON"} right={hide ? "••••" : `${num(v)} ${k}`} note={hide ? "" : px(k, quote) == null ? "No price" : `≈ ${fp(v * px(k, quote))} ${quote}`} />)}</div>
           <div className="mt-6 flex gap-1 overflow-x-auto">{["Send", "Receive", "History", "Backup"].map(t => <button key={t} onClick={() => setWtab(t)} className={`px-4 py-3 ${t === wtab ? "bg-zinc-100 font-semibold" : "text-zinc-600"}`}>{t}</button>)}</div>
@@ -338,7 +338,7 @@ export default function Home() {
                 {est !== null && <p className="text-sm text-zinc-500">Worth about {fp(est * (px(sw.to, quote) || 0))} {quote} · 0.3% fee · 1% slippage limit</p>}
               </div>
               {sw.amt && !pool && <p className="mb-3 text-red-600">No market for {tr.asset} and {tr.pay} yet.</p>}
-              <button className={`w-full px-4 py-3 font-semibold text-white disabled:opacity-50 ${buy ? "bg-green-600" : "bg-red-600"}`} disabled={busy || !est} onClick={() => run(async () => { await send(wallet, "swap", `${sw.to}:${Math.floor(est * 0.99)}`, sw.from, amtIn); await refresh(); setTr({ ...tr, amt: "" }); }, buy ? "Purchase complete" : "Sale complete")}>{buy ? "Buy" : "Sell"} {tr.asset} (fee 1 BSN)</button>
+              <button className={`w-full px-4 py-3 font-semibold text-white disabled:opacity-50 ${buy ? "bg-green-600" : "bg-red-600"}`} disabled={busy || !est} onClick={() => run(async () => { await send(wallet, "swap", `${sw.to}:${Math.floor(est * 0.99)}`, sw.from, amtIn); await refresh(); setTr({ ...tr, amt: "" }); }, buy ? "Purchase complete" : "Sale complete")}>{buy ? "Buy" : "Sell"} {tr.asset} (fee 0.1 BSN)</button>
             </>}
           </div>
 
@@ -354,7 +354,7 @@ export default function Home() {
               </div>
               <div className="grid grid-cols-2 gap-3"><input name="x" type="number" min="1" step="1" placeholder="Amount of first coin" required /><input name="y" type="number" min="1" step="1" placeholder="Amount of second coin" required /></div>
               <p className="mb-3 text-sm text-zinc-500">Every pool includes USDT. The first deposit sets the price, and later deposits are matched to the pool ratio.</p>
-              <button className="btn w-full" disabled={busy}>Add liquidity (fee 1 BSN)</button></form>
+              <button className="btn w-full" disabled={busy}>Add liquidity (fee 0.1 BSN)</button></form>
             {pools.filter(x => x.lp[wallet.address]).map(x => { const sh = x.lp[wallet.address] / x.total; return <div key={x.key} className="box mt-3 flex items-center justify-between gap-3 p-4">
               <span>{x.a} / {x.b}<br /><span className="text-sm text-zinc-500">{(100 * sh).toFixed(2)}% of pool · ≈ {fp(sh * (x.ra * (px(x.a, quote) || 0) + x.rb * (px(x.b, quote) || 0)))} {quote}</span></span>
               <button className="soft" disabled={busy} onClick={() => run(async () => { await send(wallet, "rmliq", x.b, x.a, x.lp[wallet.address]); await refresh(); }, "Liquidity removed")}>Remove all</button></div>; })}
@@ -363,34 +363,34 @@ export default function Home() {
 
         {tab === "Playground" && (!wallet ? gate : <>
           <div className="mb-4 flex gap-1">{["Coin", "Contracts"].map(t => <button key={t} onClick={() => setPtab(t)} className={`px-4 py-3 ${t === ptab ? "bg-zinc-100 font-semibold" : "text-zinc-600"}`}>{t}</button>)}</div>
-          {ptab === "Coin" && <><p className="mb-4 text-zinc-600">Create your own coin on BISON. It costs 40 BSN and the whole supply goes to your wallet.</p>
+          {ptab === "Coin" && <><p className="mb-4 text-zinc-600">Create your own coin on BISON. It costs 1 BSN and the whole supply goes to your wallet.</p>
           <form onSubmit={submit(async f => { const sym = f.symbol.trim().toUpperCase();
             await send(wallet, "create", f.name.trim(), sym, Number(f.supply));
             if (f.logo?.size) await send(wallet, "logo", await logoHex(f.logo), sym, 1);
             await refresh(); }, "Coin created")}>
             <input name="name" placeholder="Name" required /><input name="symbol" placeholder="Symbol, 2–8 characters" required /><input name="supply" type="number" min="1" step="1" placeholder="Total supply" required />
-            <label className="mb-1 block text-sm text-zinc-500">Logo (optional, +5 BSN)</label><input name="logo" type="file" accept="image/*" />
-            <button className="btn w-full" disabled={busy}>Create coin (40 BSN)</button></form>
+            <label className="mb-1 block text-sm text-zinc-500">Logo (optional, +1 BSN)</label><input name="logo" type="file" accept="image/*" />
+            <button className="btn w-full" disabled={busy}>Create coin (1 BSN)</button></form>
             {Object.entries(stats?.tokens || {}).some(([, t]) => t.creator === wallet.address) && <>
               <Head title="Change a coin logo" />
               <form onSubmit={submit(async f => { await send(wallet, "logo", await logoHex(f.logo), f.coin, 1); await refresh(); }, "Logo updated")}>
                 <Pick name="coin" options={coinOpts(Object.entries(stats.tokens).filter(([, t]) => t.creator === wallet.address).map(([k]) => k))} />
-                <input name="logo" type="file" accept="image/*" required /><button className="soft w-full" disabled={busy}>Set logo (5 BSN)</button></form></>}
+                <input name="logo" type="file" accept="image/*" required /><button className="soft w-full" disabled={busy}>Set logo (1 BSN)</button></form></>}
         </>}
           {ptab === "Contracts" && <>
-            <p className="mb-4 text-zinc-600">Upload a compiled .wasm contract. Deploying costs 50 BSN and each call 2 BSN. Contracts can import <b>bsn.get</b>, <b>bsn.set</b> and <b>bsn.caller</b>, and each function takes one number and returns one number. <a className="underline" href="/counter.wasm" download>Download an example</a></p>
+            <p className="mb-4 text-zinc-600">Upload a compiled .wasm contract. Deploying and each call cost 1 BSN. Contracts can import <b>bsn.get</b>, <b>bsn.set</b> and <b>bsn.caller</b>, and each function takes one number and returns one number. <a className="underline" href="/counter.wasm" download>Download an example</a></p>
             <form onSubmit={submit(async f => {
               if (!f.file?.size) throw new Error("Choose a .wasm file");
               const hex = [...new Uint8Array(await f.file.arrayBuffer())].map(x => x.toString(16).padStart(2, "0")).join("");
               await send(wallet, "deploy", hex, "WASM", 1); await refresh();
-            }, "Contract deployed")}><input name="file" type="file" accept=".wasm" required /><button className="btn w-full" disabled={busy}>Deploy contract (50 BSN)</button></form>
+            }, "Contract deployed")}><input name="file" type="file" accept=".wasm" required /><button className="btn w-full" disabled={busy}>Deploy contract (1 BSN)</button></form>
             <Head title="Contracts" />
             {contracts.length ? <div className="box">{contracts.map(c => <Row key={c.address} onClick={() => setDetail({ title: "Contract", fields: [["Address", c.address], ["Creator", c.creator], ["Size", `${c.size} bytes`], ["Storage", JSON.stringify(c.state)]] })} icon="W" title={short(c.address)} sub={c.creator} />)}</div> : <p>No contracts yet.</p>}
             {contracts.length > 0 && <><Head title="Call a contract" /><form>
               <Pick name="addr" options={contracts.map(c => ({ value: c.address, label: short(c.address), icon: <span className="grid size-6 place-items-center bg-zinc-100 text-xs font-bold">W</span> }))} />
               <input name="fn" placeholder="Function name, e.g. inc" required /><input name="arg" type="number" step="1" placeholder="Number" required />
               <div className="grid grid-cols-2 gap-3">
-                {[["Call (2 BSN)", true], ["Read (free)", false]].map(([label, write]) => <button key={label} type="button" className={write ? "btn" : "soft"} disabled={busy} onClick={e => {
+                {[["Call (1 BSN)", true], ["Read (free)", false]].map(([label, write]) => <button key={label} type="button" className={write ? "btn" : "soft"} disabled={busy} onClick={e => {
                   const f = Object.fromEntries(new FormData(e.currentTarget.form));
                   run(async () => {
                     if (write) { await send(wallet, "call", f.addr, f.fn.trim(), Number(f.arg)); await refresh(); }
