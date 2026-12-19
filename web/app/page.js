@@ -1,12 +1,13 @@
 "use client";
 import { useEffect, useState } from "react";
-import { LayoutGrid, Globe, Wallet as WalletIcon, FlaskConical, Eye, EyeOff, ArrowUpRight, ArrowDownLeft } from "lucide-react";
+import { LayoutGrid, Globe, Wallet as WalletIcon, FlaskConical, Eye, EyeOff, BadgeCheck, ArrowLeftRight, ArrowUpRight, ArrowDownLeft } from "lucide-react";
 import { newPhrase, cleanPhrase, phraseOk, seedOf, lock, unlock, hasVault } from "../lib/vault";
 import { api, open, create, send, logoHex } from "../lib/chain";
 import { Toaster, sileo } from "sileo";
 import { MoodProvider, useMood } from "./mood-recognition";
 import model from "./mood-recognition/MoodRecognition.json";
 
+const Ok = () => <BadgeCheck size={16} aria-label="Verified" className="ml-1 inline text-bison" />;
 const Loader = () => <div className="loader" role="status" aria-label="Loading">{[0, 1, 2, 3, 4, 5, 6, 7, 8].map(i => <i key={i} style={{ animationDelay: `${(i % 3 + Math.floor(i / 3)) * 0.12}s` }} />)}</div>;
 
 function MoodBadge() {
@@ -31,7 +32,7 @@ function SendForm({ coins, busy, me, onSend }) {
   </form>;
 }
 
-const NAV = [["Overview", LayoutGrid], ["Explorer", Globe], ["Wallet", WalletIcon], ["Playground", FlaskConical]];
+const NAV = [["Overview", LayoutGrid], ["Explorer", Globe], ["Wallet", WalletIcon], ["Market", ArrowLeftRight], ["Playground", FlaskConical]];
 const short = a => a.length > 16 ? `${a.slice(0, 8)}…${a.slice(-4)}` : a;
 const num = n => Number(n).toLocaleString("en-US");
 
@@ -46,7 +47,7 @@ function Row({ icon, title, sub, right, note, green, onClick }) {
 function Detail({ data, onClose }) {
   return <div className="fixed inset-0 z-40 grid place-items-center bg-black/30 p-4" onClick={onClose}>
     <div className="max-h-[85vh] w-full max-w-lg overflow-y-auto bg-white p-5" onClick={e => e.stopPropagation()}>
-      <div className="mb-3 flex justify-between"><h2 className="flex items-center gap-3 font-display text-xl font-bold">{data.logoUrl && <img src={data.logoUrl} alt="" className="size-10 object-cover" />}{data.title}</h2><button onClick={onClose}>Close</button></div>
+      <div className="mb-3 flex justify-between"><h2 className="flex items-center gap-3 font-display text-xl font-bold">{data.logoUrl && <img src={data.logoUrl} alt="" className="size-10 object-cover" />}{data.title}{data.verified && <Ok />}</h2><button onClick={onClose}>Close</button></div>
       {data.fields.map(([k, v]) => <button key={k} className="block w-full border-t border-zinc-200 py-2 text-left" onClick={() => navigator.clipboard.writeText(String(v)).then(() => sileo.success({ title: `${k} copied` }))}>
         <span className="text-sm text-zinc-500">{k}</span><span className="block break-all">{v}</span></button>)}
     </div>
@@ -68,9 +69,9 @@ function Activity({ blocks, me, onPick }) {
   return <div className="box">{blocks.map(b => {
     const t = b.tx, made = t?.kind === "create";
     const got = t ? !made && t.to === me && b.from !== me : b.from !== "genesis";
-    const cx = ["deploy", "call", "logo"].includes(t?.kind);
-    const title = !t ? (got ? "Faucet claim" : "Genesis") : cx ? ({ deploy: "Deployed contract", call: "Called contract", logo: "Set coin logo" })[t.kind] : made ? "Created coin" : got ? "Received" : "Sent";
-    const amount = !t ? (got ? "+1,000 BSN" : "") : cx ? ({ deploy: "Contract", call: `${t.token}(${t.amount})`, logo: t.token })[t.kind] : `${made || got ? "+" : "−"}${num(t.amount)} ${t.token}`;
+    const cx = ["deploy", "call", "logo", "addliq", "rmliq", "swap"].includes(t?.kind);
+    const title = !t ? (got ? "Faucet claim" : "Genesis") : cx ? ({ deploy: "Deployed contract", call: "Called contract", logo: "Set coin logo", addliq: "Added liquidity", rmliq: "Removed liquidity", swap: "Swap" })[t.kind] : made ? "Created coin" : got ? "Received" : "Sent";
+    const amount = !t ? (got ? "+1,000 BSN" : "") : cx ? ({ deploy: "Contract", call: `${t.token}(${t.amount})`, logo: t.token, addliq: `${num(t.amount)} ${t.token}`, rmliq: `${num(t.amount)} shares`, swap: `${num(t.amount)} ${t.token}` })[t.kind] : `${made || got ? "+" : "−"}${num(t.amount)} ${t.token}`;
     const who = t && !made && !cx ? short(got ? b.from : t.to) : `Block ${b.height}`;
     return <Row key={b.height} onClick={() => onPick(txDetail(b))} icon={got || made ? <ArrowDownLeft size={20} /> : <ArrowUpRight size={20} />} title={title} sub={who} right={amount} green={got} note={new Date(b.time * 1000).toLocaleDateString()} />;
   })}</div>;
@@ -140,12 +141,15 @@ export default function Home() {
   const [show, setShow] = useState(false);
   const [busy, setBusy] = useState(false);
   const [detail, setDetail] = useState(null);
+  const [pools, setPools] = useState([]);
+  const [sw, setSw] = useState({ from: "USDC", to: "USDT", amt: "" });
   const [ptab, setPtab] = useState("Coin");
   const [contracts, setContracts] = useState([]);
 
   async function refresh(w = wallet) {
     setStats(await api("stats"));
     setContracts(await api("contracts"));
+    setPools(await api("pools"));
     if (w) setAccount(await api("account/" + w.address));
   }
   async function run(fn, done = "") {
@@ -164,13 +168,18 @@ export default function Home() {
   const go = t => { setTab(t); run(() => refresh()); };
   const copy = (text, done) => run(() => navigator.clipboard.writeText(text), done);
   const ico = k => k === "BSN" ? <img src="/logo.png" alt="" className="size-full object-cover" /> : stats?.tokens[k]?.logo ? <img src={`/api/logo/${k}?v=${stats.tokens[k].logo}`} alt="" className="size-full object-cover" /> : k[0];
-  const coin = (k, t = stats?.tokens[k]) => setDetail({ title: k, logoUrl: k === "BSN" ? "/logo.png" : t?.logo ? `/api/logo/${k}?v=${t.logo}` : null, fields: k === "BSN"
+  const coin = (k, t = stats?.tokens[k]) => setDetail({ title: k, verified: t?.verified, logoUrl: k === "BSN" ? "/logo.png" : t?.logo ? `/api/logo/${k}?v=${t.logo}` : null, fields: k === "BSN"
     ? [["Name", "BISON"], ["Address", "Native coin (no address)"], ["Creator", "Genesis"], ["Supply", "1,000,000,000"]]
-    : [["Name", t?.name], ["Coin address", t?.address], ["Creator", t?.creator], ["Supply", num(t?.supply ?? 0)]] });
+    : [["Name", t?.name], ["Coin address", t?.address], ["Creator", t?.creator], ["Supply", num(t?.supply ?? 0)], ["Verified", t?.verified ? "Yes, issued by the verified BISON address" : "No"]] });
   const coins = { BSN: 0, ...account?.balances };
   const history = account?.history || [];
   const gate = vault === null ? null : <Gate vault={vault} run={run} onOpen={use} />;
   const blocks = list => <div className="box">{(list || []).map(b => <Row key={b.height} onClick={() => setDetail(txDetail(b))} icon="#" title={`Block ${b.height}`} sub={b.hash} right={b.tx ? b.tx.token : ""} note={new Date(b.time * 1000).toLocaleTimeString()} />)}</div>;
+  const all = ["BSN", ...Object.keys(stats?.tokens || {})];
+  const pool = pools.find(q => q.key === [sw.from, sw.to].sort().join("/"));
+  const amtIn = Number(sw.amt);
+  let est = null;
+  if (pool && amtIn > 0) { const [i, o] = sw.from === pool.a ? [pool.ra, pool.rb] : [pool.rb, pool.ra]; est = Math.floor(amtIn * 997 * o / (i * 1000 + amtIn * 997)); }
   const created = Object.keys(stats?.tokens || {}).length;
 
   return <MoodProvider model={model}><Toaster position="bottom-center" />{detail && <Detail data={detail} onClose={() => setDetail(null)} />}
@@ -219,7 +228,7 @@ export default function Home() {
             <p className="my-3 font-display text-5xl font-bold break-all">{hide ? "••••••" : num(coins.BSN)} <span className="text-2xl">BSN</span></p>
             <button className="soft" disabled={busy} onClick={() => run(async () => { await api("faucet/" + wallet.address, { method: "POST" }); await refresh(); }, "1,000 BSN received")}>Claim faucet</button>
           </div>
-          {Object.keys(coins).length > 1 && <div className="box mt-4">{Object.entries(coins).filter(([k]) => k !== "BSN").map(([k, v]) => <Row key={k} onClick={() => coin(k)} icon={ico(k)} title={k} sub={stats?.tokens[k]?.name} right={hide ? "••••" : `${num(v)} ${k}`} />)}</div>}
+          {Object.keys(coins).length > 1 && <div className="box mt-4">{Object.entries(coins).filter(([k]) => k !== "BSN").map(([k, v]) => <Row key={k} onClick={() => coin(k)} icon={ico(k)} title={<>{k}{stats?.tokens[k]?.verified && <Ok />}</>} sub={stats?.tokens[k]?.name} right={hide ? "••••" : `${num(v)} ${k}`} />)}</div>}
           <div className="mt-6 flex gap-1 overflow-x-auto">{["Send", "Receive", "History", "Backup"].map(t => <button key={t} onClick={() => setWtab(t)} className={`px-4 py-3 ${t === wtab ? "bg-zinc-100 font-semibold" : "text-zinc-600"}`}>{t}</button>)}</div>
           <div className="mt-4">
             {wtab === "Send" && <SendForm coins={coins} busy={busy} me={wallet.address} onSend={submit(async f => {
@@ -238,6 +247,34 @@ export default function Home() {
             </div>}
           </div>
         </>)}
+
+        {tab === "Market" && <>
+          <p className="mb-4 text-zinc-600">Trade and add liquidity. Every pool is paired with USDT, trades pay a 0.3% fee to liquidity providers, and each action costs 1 BSN.</p>
+          {pools.length ? <div className="box">{pools.map(q => <Row key={q.key} icon="⇄" title={<>{q.a} / {q.b}</>} sub={`${num(q.ra)} ${q.a} · ${num(q.rb)} ${q.b}`} right={`1 ${q.a} = ${(q.rb / q.ra).toFixed(4)} ${q.b}`} note={wallet && q.lp[wallet.address] ? `Your share ${(100 * q.lp[wallet.address] / q.total).toFixed(2)}%` : ""} />)}</div> : <p>No pools yet. Add the first liquidity below.</p>}
+          {!wallet ? <div className="mt-6">{gate}</div> : <>
+            <Head title="Swap" />
+            <div className="grid grid-cols-2 gap-3">
+              <select value={sw.from} onChange={e => setSw({ ...sw, from: e.target.value })}>{all.map(k => <option key={k}>{k}</option>)}</select>
+              <select value={sw.to} onChange={e => setSw({ ...sw, to: e.target.value })}>{all.map(k => <option key={k}>{k}</option>)}</select>
+            </div>
+            <input type="number" min="1" step="1" placeholder={`Amount of ${sw.from} to sell`} value={sw.amt} onChange={e => setSw({ ...sw, amt: e.target.value })} />
+            {est !== null && <p className="mb-3">You get about {num(est)} {sw.to}</p>}
+            {sw.amt && !pool && <p className="mb-3 text-red-600">No pool for this pair.</p>}
+            <button className="btn w-full" disabled={busy || !est || sw.from === sw.to} onClick={() => run(async () => { await send(wallet, "swap", `${sw.to}:${Math.floor(est * 0.99)}`, sw.from, amtIn); await refresh(); setSw({ ...sw, amt: "" }); }, "Swapped")}>Swap (fee 1 BSN)</button>
+            <Head title="Add liquidity" />
+            <form onSubmit={submit(async f => { await send(wallet, "addliq", `${f.b}:${Number(f.y)}`, f.a, Number(f.x)); await refresh(); }, "Liquidity added")}>
+              <div className="grid grid-cols-2 gap-3">
+                <select name="a" defaultValue="USDC">{all.map(k => <option key={k}>{k}</option>)}</select>
+                <select name="b" defaultValue="USDT">{all.map(k => <option key={k}>{k}</option>)}</select>
+              </div>
+              <div className="grid grid-cols-2 gap-3"><input name="x" type="number" min="1" step="1" placeholder="Amount of first coin" required /><input name="y" type="number" min="1" step="1" placeholder="Amount of second coin" required /></div>
+              <p className="mb-3 text-sm text-zinc-500">The first deposit sets the price. Later deposits are matched to the pool ratio, and any extra stays in your wallet.</p>
+              <button className="btn w-full" disabled={busy}>Add liquidity (fee 1 BSN)</button></form>
+            {pools.filter(q => q.lp[wallet.address]).map(q => <div key={q.key} className="box mt-3 flex items-center justify-between p-4">
+              <span>{q.a} / {q.b} · {(100 * q.lp[wallet.address] / q.total).toFixed(2)}% of pool</span>
+              <button className="soft" disabled={busy} onClick={() => run(async () => { await send(wallet, "rmliq", q.b, q.a, q.lp[wallet.address]); await refresh(); }, "Liquidity removed")}>Remove all</button></div>)}
+          </>}
+        </>}
 
         {tab === "Playground" && (!wallet ? gate : <>
           <div className="mb-4 flex gap-1">{["Coin", "Contracts"].map(t => <button key={t} onClick={() => setPtab(t)} className={`px-4 py-3 ${t === ptab ? "bg-zinc-100 font-semibold" : "text-zinc-600"}`}>{t}</button>)}</div>
